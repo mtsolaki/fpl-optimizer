@@ -3,8 +3,11 @@ package com.fploptimizer.backend.client;
 import com.fploptimizer.backend.dto.FixtureDto;
 import com.fploptimizer.backend.dto.FplStaticResponseDto;
 import com.fploptimizer.backend.dto.FplUserPicksResponse;
+import com.fploptimizer.backend.dto.live.LiveGameweekResponseDto;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
@@ -29,7 +32,8 @@ public class FplApiClient {
     /**
      * Base URL for the official Fantasy Premier League REST API endpoints.
      */
-    private static final String BASE_URL = "https://fantasy.premierleague.com/api";
+    @Value("${fpl.api.base-url:https://fantasy.premierleague.com/api}")
+    private String baseUrl = "https://fantasy.premierleague.com/api";
 
     /**
      * Fetches the core bootstrap-static metadata payload from the official FPL API.
@@ -44,7 +48,7 @@ public class FplApiClient {
      * @throws org.springframework.web.client.RestClientException if network communication or deserialization fails
      */
     public FplStaticResponseDto getStaticData() {
-        String url = BASE_URL + "/bootstrap-static/";
+        String url = baseUrl + "/bootstrap-static/";
         log.info("Fetching FPL static data from {}", url);
         return restTemplate.getForObject(url, FplStaticResponseDto.class);
     }
@@ -61,9 +65,23 @@ public class FplApiClient {
      * @throws org.springframework.web.client.RestClientException if the remote endpoint returns an error
      */
     public FixtureDto[] getFixtures() {
-        String url = BASE_URL + "/fixtures/";
+        String url = baseUrl + "/fixtures/";
         log.info("Fetching FPL fixtures from {}", url);
         return restTemplate.getForObject(url, FixtureDto[].class);
+    }
+
+    /**
+     * Retrieves live and settled player statistics for a specific gameweek.
+     *
+     * <b>Endpoint:</b> {@code GET https://fantasy.premierleague.com/api/event/{gameweekId}/live/}
+     *
+     * @param gameweekId the target gameweek identifier
+     * @return the {@link LiveGameweekResponseDto} containing per-element stats and fixture explanations
+     */
+    public LiveGameweekResponseDto getLiveGameweekData(int gameweekId) {
+        String url = String.format("%s/event/%d/live/", baseUrl, gameweekId);
+        log.info("Fetching live stats for GW {} from: {}", gameweekId, url);
+        return restTemplate.getForObject(url, LiveGameweekResponseDto.class);
     }
 
     /**
@@ -81,8 +99,9 @@ public class FplApiClient {
      *         if the team or gameweek picks do not exist (HTTP 404)
      * @throws RuntimeException if an unexpected network or client error occurs during extraction
      */
+    @Cacheable(value = "userPicks", key = "#teamId + ':' + #gameweek")
     public Optional<FplUserPicksResponse> getUserPicks(int teamId, int gameweek) {
-        String url = String.format("%s/entry/%d/event/%d/picks/", BASE_URL, teamId, gameweek);
+        String url = String.format("%s/entry/%d/event/%d/picks/", baseUrl, teamId, gameweek);
         log.info("Fetching user picks for team {} on GW {}", teamId, gameweek);
 
         try {

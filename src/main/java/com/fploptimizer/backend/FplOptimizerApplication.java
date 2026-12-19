@@ -2,9 +2,15 @@ package com.fploptimizer.backend;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.cache.annotation.EnableCaching;
 import org.springframework.context.annotation.Bean;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.web.client.RestTemplate;
+
+import java.time.Duration;
 
 /**
  * Entry point and main configuration class for the FPL Optimizer Spring Boot backend application.
@@ -16,6 +22,8 @@ import org.springframework.web.client.RestTemplate;
  */
 @SpringBootApplication
 @EnableScheduling
+@EnableCaching
+@EnableAsync
 public class FplOptimizerApplication {
 
     /**
@@ -28,12 +36,21 @@ public class FplOptimizerApplication {
 
     /**
      * Exposes a reusable RestTemplate bean used across external HTTP client integrations.
-     * Primarily utilized by components interacting with the official Fantasy Premier League REST API.
+     * Configured with explicit connect/read timeouts and a User-Agent header.
      *
      * @return a configured {@link RestTemplate} instance.
      */
     @Bean
     public RestTemplate restTemplate() {
-        return new RestTemplate();
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(Duration.ofSeconds(5));
+        factory.setReadTimeout(Duration.ofSeconds(10));
+
+        RestTemplate restTemplate = new RestTemplate(factory);
+        restTemplate.getInterceptors().add((request, body, execution) -> {
+            request.getHeaders().set(HttpHeaders.USER_AGENT, "fpl-optimizer/1.0");
+            return execution.execute(request, body);
+        });
+        return restTemplate;
     }
 }

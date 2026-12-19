@@ -26,5 +26,23 @@ public class PlayerMarketInfo {
     private Double epThis;
     private Double epNext;
 
+    public static PlayerMarketInfo copyOf(PlayerMarketInfo source) {
+        if (source == null) {
+            return null;
+        }
+        PlayerMarketInfo copy = new PlayerMarketInfo();
+        copy.setCurrentPrice(source.getCurrentPrice());
+        copy.setSelectedByPercent(source.getSelectedByPercent());
+        copy.setTransfersIn(source.getTransfersIn());
+        copy.setTransfersOut(source.getTransfersOut());
+        copy.setTransfersInGameweek(source.getTransfersInGameweek());
+        copy.setTransfersOutGameweek(source.getTransfersOutGameweek());
+        copy.setChanceOfPlayingThisRound(source.getChanceOfPlayingThisRound());
+        copy.setChanceOfPlayingNextRound(source.getChanceOfPlayingNextRound());
+        copy.setNews(source.getNews());
+        copy.setEpThis(source.getEpThis());
+        copy.setEpNext(source.getEpNext());
+        return copy;
+    }
 
 }

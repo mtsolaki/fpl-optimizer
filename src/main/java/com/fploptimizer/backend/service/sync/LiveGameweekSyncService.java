@@ -1,5 +1,6 @@
 package com.fploptimizer.backend.service.sync;
 
+import com.fploptimizer.backend.client.FplApiClient;
 import com.fploptimizer.backend.dto.live.LiveElementDto;
 import com.fploptimizer.backend.dto.live.LiveExplainDto;
 import com.fploptimizer.backend.dto.live.LiveGameweekResponseDto;
@@ -17,13 +18,13 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.client.RestTemplate;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.stream.Collectors;
 
 /**
  * Service responsible for ingesting live and settled match performance statistics for all players.
@@ -39,17 +40,17 @@ import java.util.NoSuchElementException;
 @Slf4j
 public class LiveGameweekSyncService {
 
-    private final RestTemplate restTemplate;
+    private final FplApiClient fplApiClient;
     private final PlayerGameweekLogRepository logRepository;
     private final PlayerRepository playerRepository;
     private final FixtureRepository fixtureRepository;
     private final GameweekRepository gameweekRepository;
 
+    private record PlayerFixtureKey(int fplPlayerId, int fixtureId) {}
+
     /**
      * Synchronizes realized statistics for all active players in a designated gameweek.
-     * Iterates through elements in the live payload, matches or initializes the corresponding
-     * PlayerGameweekLog, maps Opta and official FPL actual performance outcomes, computes prediction
-     * error deltas, and persists updates in batch.
+     * Pre-loads players, fixtures, and existing logs for the gameweek into maps to eliminate N+1 queries.
      *
      * @param gameweekId the unique identifier of the target gameweek
      * @param season     the competitive season string (e.g., "2026-2027")
@@ -60,15 +61,28 @@ public class LiveGameweekSyncService {
         Gameweek gameweek = gameweekRepository.findById(gameweekId)
                 .orElseThrow(() -> new NoSuchElementException("Gameweek not found with id: " + gameweekId));
 
-        String url = "https://fantasy.premierleague.com/api/event/" + gameweekId + "/live/";
-
-        log.info("Fetching live stats for GW {} from: {}", gameweekId, url);
-        LiveGameweekResponseDto response = restTemplate.getForObject(url, LiveGameweekResponseDto.class);
+        LiveGameweekResponseDto response = fplApiClient.getLiveGameweekData(gameweekId);
 
         if (response == null || response.getElements() == null) {
             log.warn("No element data found for gameweek: {}", gameweekId);
             return;
         }
+
+        // Pre-load players, fixtures, and existing logs to avoid per-element DB round-trips
+        Map<Integer, Player> playersByFplId = playerRepository.findAll().stream()
+                .collect(Collectors.toMap(Player::getId, p -> p, (existing, replacement) -> existing));
+
+        Map<Integer, Fixture> fixturesById = fixtureRepository.findByGameweek(gameweekId).stream()
+                .collect(Collectors.toMap(Fixture::getId, f -> f, (existing, replacement) -> existing));
+
+        Map<PlayerFixtureKey, PlayerGameweekLog> existingLogsByKey = logRepository
+                .findAllByGameweekIdAndSeason(gameweekId, season).stream()
+                .filter(l -> l.getPlayer() != null && l.getFixture() != null)
+                .collect(Collectors.toMap(
+                        l -> new PlayerFixtureKey(l.getPlayer().getId(), l.getFixture().getId()),
+                        l -> l,
+                        (existing, replacement) -> existing
+                ));
 
         List<PlayerGameweekLog> logsToSave = new ArrayList<>();
 
@@ -91,10 +105,15 @@ public class LiveGameweekSyncService {
             for (LiveExplainDto explainItem : explainEntries) {
                 int fixtureId = explainItem.getFixtureId();
 
-                // 1. Find existing log or create a new one (e.g. historical backfill)
-                PlayerGameweekLog logEntry = logRepository
-                        .findByFplPlayerIdAndFixtureIdAndSeason(fplPlayerId, fixtureId, season)
-                        .orElseGet(() -> createNewLog(fplPlayerId, fixtureId, gameweek, season));
+                // 1. Find existing log or create a new one from pre-loaded maps (e.g. historical backfill)
+                PlayerFixtureKey key = new PlayerFixtureKey(fplPlayerId, fixtureId);
+                PlayerGameweekLog logEntry = existingLogsByKey.get(key);
+                if (logEntry == null) {
+                    logEntry = createNewLog(fplPlayerId, fixtureId, gameweek, season, playersByFplId, fixturesById);
+                    if (logEntry != null) {
+                        existingLogsByKey.put(key, logEntry);
+                    }
+                }
 
                 if (logEntry == null) {
                     // Skip safely if player or fixture is not found in database
@@ -254,9 +273,16 @@ public class LiveGameweekSyncService {
      * @param season      target season identifier
      * @return initialized PlayerGameweekLog or null if required entities are absent
      */
-    private PlayerGameweekLog createNewLog(int fplPlayerId, int fixtureId, Gameweek gameweek, String season) {
-        Player player = playerRepository.findByFplId(fplPlayerId).orElse(null);
-        Fixture fixture = fixtureRepository.findById(fixtureId).orElse(null);
+    private PlayerGameweekLog createNewLog(
+            int fplPlayerId,
+            int fixtureId,
+            Gameweek gameweek,
+            String season,
+            Map<Integer, Player> playersByFplId,
+            Map<Integer, Fixture> fixturesById
+    ) {
+        Player player = playersByFplId.get(fplPlayerId);
+        Fixture fixture = fixturesById.get(fixtureId);
 
         if (player == null || fixture == null) {
             log.warn("Entity not found: player (id: {}) or fixture (id: {})", fplPlayerId, fixtureId);

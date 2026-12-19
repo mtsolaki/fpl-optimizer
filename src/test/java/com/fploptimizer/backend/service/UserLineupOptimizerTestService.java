@@ -18,10 +18,14 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -345,5 +349,39 @@ class UserLineupOptimizerServiceTest {
         assertThat(result.bench().get(0).benchOrder()).isEqualTo(1);
         assertThat(result.bench().get(1).benchOrder()).isEqualTo(2);
         assertThat(result.bench().get(2).benchOrder()).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("Should cap sequential pick lookup attempts to MAX_PICK_LOOKUP_ATTEMPTS and throw 404 exception")
+    void shouldCapPickLookupAttemptsWhenAllEmpty() {
+        when(fplApiClient.getUserPicks(eq(123), anyInt())).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> lineupOptimizerService.optimizeUserLineup(123, 38))
+                .isInstanceOf(NoSuchElementException.class)
+                .hasMessageContaining("123");
+
+        verify(fplApiClient, times(UserLineupOptimizerService.MAX_PICK_LOOKUP_ATTEMPTS))
+                .getUserPicks(eq(123), anyInt());
+        verify(fplApiClient).getUserPicks(123, 38);
+        verify(fplApiClient).getUserPicks(123, 37);
+        verify(fplApiClient).getUserPicks(123, 36);
+    }
+
+    @Test
+    @DisplayName("Should fall back from GW 7 to GW 6 picks in two calls")
+    void shouldFallbackToPreviousGameweekPicks() {
+        FplUserPicksResponse picksResponse = new FplUserPicksResponse(null, mockPicks);
+        when(fplApiClient.getUserPicks(123, 7)).thenReturn(Optional.empty());
+        when(fplApiClient.getUserPicks(123, 6)).thenReturn(Optional.of(picksResponse));
+        when(playerRepository.findByFplIdIn(anyList())).thenReturn(mockPlayers);
+        when(playerGameweekLogRepository.findByPlayerCodeInAndGameweekIdAndSeason(anyList(), eq(7), anyString()))
+                .thenReturn(mockLogs);
+
+        UserLineupResponseDto result = lineupOptimizerService.optimizeUserLineup(123, 7);
+
+        assertThat(result.starters()).hasSize(11);
+        verify(fplApiClient).getUserPicks(123, 7);
+        verify(fplApiClient).getUserPicks(123, 6);
+        verify(fplApiClient, times(2)).getUserPicks(eq(123), anyInt());
     }
 }

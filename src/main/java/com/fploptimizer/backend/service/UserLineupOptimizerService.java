@@ -35,6 +35,8 @@ public class UserLineupOptimizerService {
     private final PlayerGameweekLogRepository playerGameweekLogRepository;
     private final FplApiClient fplApiClient;
 
+    static final int MAX_PICK_LOOKUP_ATTEMPTS = 3;
+
     @Value("${fpl.current-season:2026-2027}")
     private String currentSeason = "2026-2027";
 
@@ -399,7 +401,8 @@ public class UserLineupOptimizerService {
      * @throws NoSuchElementException if no historical or active picks exist for the team ID
      */
     private FplUserPicksResponse resolveLatestAvailablePicks(int teamId, int requestedGameweek) {
-        for (int gw = requestedGameweek; gw >= 1; gw--) {
+        int minGw = Math.max(1, requestedGameweek - MAX_PICK_LOOKUP_ATTEMPTS + 1);
+        for (int gw = requestedGameweek; gw >= minGw; gw--) {
             Optional<FplUserPicksResponse> picksOpt = fplApiClient.getUserPicks(teamId, gw);
             if (picksOpt.isPresent()) {
                 if (gw != requestedGameweek) {
@@ -408,6 +411,6 @@ public class UserLineupOptimizerService {
                 return picksOpt.get();
             }
         }
-        throw new NoSuchElementException("No picks found for teamId " + teamId + " in any gameweek.");
+        throw new NoSuchElementException("No picks found for teamId " + teamId + " near gameweek " + requestedGameweek + ".");
     }
 }

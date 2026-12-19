@@ -1,34 +1,28 @@
 package com.fploptimizer.backend.service;
 
+import com.fploptimizer.backend.dto.advisor.VfmPlayerAggregate;
 import com.fploptimizer.backend.dto.advisor.VfmPlayerDto;
-import com.fploptimizer.backend.entity.*;
-import com.fploptimizer.backend.entity.player.PlayerGameweekProjection;
-import com.fploptimizer.backend.entity.player.PlayerMarketInfo;
+import com.fploptimizer.backend.entity.Position;
 import com.fploptimizer.backend.repository.PlayerGameweekLogRepository;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Unit test suite verifying the business logic and filtering rules of PlayerVfmService.
- *
- * Tests Value-For-Money score calculation (xP / Price), playing-time and injury status exclusions,
- * and optional query filters such as position and maximum budget limits.
- *
- * @author Maria Tsolaki
- * @version 1.0
+ * Unit test suite verifying query delegation, limit clamping, and DGW aggregation mapping in PlayerVfmService.
  */
 @ExtendWith(MockitoExtension.class)
 class PlayerVfmServiceTest {
@@ -39,129 +33,73 @@ class PlayerVfmServiceTest {
     @InjectMocks
     private PlayerVfmService playerVfmService;
 
-    private List<PlayerGameweekLog> mockLogs;
-
-    /**
-     * Initializes test fixtures representing varied player price points, projections, and availability states.
-     */
-    @BeforeEach
-    void setUp() {
-        mockLogs = new ArrayList<>();
-
-        // 1. Good VFM Defender: £5.0m, 6.0 xP, 82 mins -> VFM = 1.200
-        mockLogs.add(buildMockLog(1, 101, "Top DEF", Position.DEF, 5.0, 6.0, 82.0, "a"));
-
-        // 2. Good VFM Midfielder: £6.0m, 6.6 xP, 80 mins -> VFM = 1.100
-        mockLogs.add(buildMockLog(2, 102, "Good MID", Position.MID, 6.0, 6.6, 80.0, "a"));
-
-        // 3. Expensive Attacker (low VFM): £15.0m, 7.5 xP, 82 mins -> VFM = 0.500
-        mockLogs.add(buildMockLog(3, 103, "Premium FWD", Position.FWD, 15.0, 7.5, 82.0, "a"));
-
-        // 4. Low-minute candidate: £4.0m, 5.0 xP, 30 mins (should be filtered out by minMinutes threshold)
-        mockLogs.add(buildMockLog(4, 104, "Sub Player", Position.DEF, 4.0, 5.0, 30.0, "a"));
-
-        // 5. Injured candidate: £4.5m, 5.0 xP, status 'i' (should be filtered out by health integrity check)
-        mockLogs.add(buildMockLog(5, 105, "Injured Player", Position.DEF, 4.5, 5.0, 80.0, "i"));
-    }
-
-    /**
-     * Helper factory constructing a mock PlayerGameweekLog with linked Player and Projection entities.
-     *
-     * @param fplId   external player ID
-     * @param code    unique player code
-     * @param name    display name
-     * @param pos     pitch position
-     * @param price   current cost in millions
-     * @param xp      projected expected points
-     * @param minutes projected playing time
-     * @param status  FPL health/availability status flag
-     * @return populated PlayerGameweekLog test entity
-     */
-    private PlayerGameweekLog buildMockLog(int fplId, int code, String name, Position pos,
-                                           double price, double xp, double minutes, String status) {
-        PlayerMarketInfo marketInfo = new PlayerMarketInfo();
-        marketInfo.setCurrentPrice(price);
-        marketInfo.setNews("");
-
-        Team team = new Team();
-        team.setShortName("TEST");
-
-        Player player = new Player();
-        player.setId(fplId);
-        player.setCode(code);
-        player.setWebName(name);
-        player.setPosition(pos);
-        player.setStatus(status);
-        player.setMarketInfo(marketInfo);
-        player.setTeam(team);
-
-        PlayerGameweekProjection projection = new PlayerGameweekProjection();
-        projection.setProjectedXp(xp);
-        projection.setProjectedMinutes(minutes);
-
-        Gameweek gw = new Gameweek();
-        gw.setId(7);
-
-        PlayerGameweekLog log = new PlayerGameweekLog();
-        log.setPlayer(player);
-        log.setGameweek(gw);
-        log.setProjection(projection);
-
-        return log;
-    }
-
-    /**
-     * Verifies that injured players and players falling below the minimum playing minutes threshold
-     * are excluded, and that eligible candidates are ranked by descending VFM efficiency score.
-     */
     @Test
-    @DisplayName("Should filter out injured or low-minute players and rank by VFM score descending")
-    void shouldReturnTopVfmPlayersOrderedByScore() {
-        when(playerGameweekLogRepository.findAllByGameweekIdWithPlayer(eq(7), anyString())).thenReturn(mockLogs);
-
-        List<VfmPlayerDto> result = playerVfmService.getTopVfmPlayers(
-                7,
-                null,   // All positions
-                null,   // No price ceiling
-                60.0,   // Min minutes
-                10      // Limit
+    @DisplayName("Should delegate filtering and bounded Pageable to repository and compute VFM scores")
+    void shouldDelegateToRepositoryAndMapVfmScores() {
+        List<VfmPlayerAggregate> aggregates = List.of(
+                new VfmPlayerAggregate(101, 1, "Top DEF", "TEST", Position.DEF, 5.0, 6.0, 82.0, "a", ""),
+                new VfmPlayerAggregate(102, 2, "Good MID", "TEST", Position.MID, 6.0, 6.6, 80.0, "a", ""),
+                new VfmPlayerAggregate(103, 3, "Premium FWD", "TEST", Position.FWD, 15.0, 7.5, 82.0, "a", "")
         );
 
-        // Assert only the 3 valid, uninjured starters remain
-        assertThat(result).hasSize(3);
+        when(playerGameweekLogRepository.findTopVfmPlayers(
+                eq(7), anyString(), isNull(), isNull(), eq(60.0), any(Pageable.class)))
+                .thenReturn(aggregates);
 
-        // 1st: Top DEF (VFM = 1.2)
+        List<VfmPlayerDto> result = playerVfmService.getTopVfmPlayers(7, null, null, 60.0, 10);
+
+        ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(playerGameweekLogRepository).findTopVfmPlayers(
+                eq(7), eq("2026-2027"), isNull(), isNull(), eq(60.0), pageableCaptor.capture());
+        assertThat(pageableCaptor.getValue()).isEqualTo(PageRequest.of(0, 10));
+
+        assertThat(result).hasSize(3);
         assertThat(result.get(0).webName()).isEqualTo("Top DEF");
         assertThat(result.get(0).vfmScore()).isEqualTo(1.2);
-
-        // 2nd: Good MID (VFM = 1.1)
         assertThat(result.get(1).webName()).isEqualTo("Good MID");
         assertThat(result.get(1).vfmScore()).isEqualTo(1.1);
-
-        // 3rd: Premium FWD (VFM = 0.5)
         assertThat(result.get(2).webName()).isEqualTo("Premium FWD");
         assertThat(result.get(2).vfmScore()).isEqualTo(0.5);
     }
 
-    /**
-     * Verifies that position filters and maximum price budget ceilings are enforced accurately.
-     */
     @Test
-    @DisplayName("Should correctly apply position and maxPrice filters")
-    void shouldFilterByPositionAndMaxPrice() {
-        when(playerGameweekLogRepository.findAllByGameweekIdWithPlayer(eq(7), anyString())).thenReturn(mockLogs);
+    @DisplayName("Should pass position and maxPrice filters and clamp limit into [1, 100]")
+    void shouldPassFiltersAndClampLimit() {
+        VfmPlayerAggregate midAgg = new VfmPlayerAggregate(
+                102, 2, "Good MID", "TEST", Position.MID, 6.0, 6.6, 80.0, "a", "");
+        when(playerGameweekLogRepository.findTopVfmPlayers(
+                eq(7), anyString(), eq(Position.MID), eq(7.0), eq(60.0), any(Pageable.class)))
+                .thenReturn(List.of(midAgg));
 
-        List<VfmPlayerDto> result = playerVfmService.getTopVfmPlayers(
-                7,
-                Position.MID,
-                7.0,
-                60.0,
-                10
-        );
+        List<VfmPlayerDto> result = playerVfmService.getTopVfmPlayers(7, Position.MID, 7.0, 60.0, 250);
+
+        ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(playerGameweekLogRepository).findTopVfmPlayers(
+                eq(7), eq("2026-2027"), eq(Position.MID), eq(7.0), eq(60.0), pageableCaptor.capture());
+        assertThat(pageableCaptor.getValue()).isEqualTo(PageRequest.of(0, 100));
 
         assertThat(result).hasSize(1);
         assertThat(result.get(0).webName()).isEqualTo("Good MID");
         assertThat(result.get(0).position()).isEqualTo(Position.MID);
         assertThat(result.get(0).currentPrice()).isLessThanOrEqualTo(7.0);
+    }
+
+    @Test
+    @DisplayName("Should map aggregated Double Gameweek player into a single VfmPlayerDto with combined xP and minutes")
+    void shouldMapAggregatedDgwPlayer() {
+        VfmPlayerAggregate dgwAgg = new VfmPlayerAggregate(
+                201, 20, "DGW Star", "DGW", Position.MID, 5.0, 10.5, 155.0, "a", "");
+        when(playerGameweekLogRepository.findTopVfmPlayers(
+                eq(25), anyString(), isNull(), isNull(), eq(60.0), any(Pageable.class)))
+                .thenReturn(List.of(dgwAgg));
+
+        List<VfmPlayerDto> result = playerVfmService.getTopVfmPlayers(25, null, null, 60.0, 5);
+
+        assertThat(result).hasSize(1);
+        VfmPlayerDto dto = result.get(0);
+        assertThat(dto.webName()).isEqualTo("DGW Star");
+        assertThat(dto.projectedXp()).isEqualTo(10.5);
+        assertThat(dto.projectedMinutes()).isEqualTo(155.0);
+        assertThat(dto.vfmScore()).isEqualTo(2.1);
     }
 }

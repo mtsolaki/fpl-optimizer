@@ -2,6 +2,7 @@ package com.fploptimizer.backend.service.projection;
 
 import com.fploptimizer.backend.entity.*;
 import com.fploptimizer.backend.entity.player.PlayerGameweekProjection;
+import com.fploptimizer.backend.entity.player.PlayerMarketInfo;
 import com.fploptimizer.backend.repository.FixtureRepository;
 import com.fploptimizer.backend.repository.GameweekRepository;
 import com.fploptimizer.backend.repository.PlayerGameweekLogRepository;
@@ -67,6 +68,10 @@ class GameweekProjectionBatchServiceTest {
         FixtureProjection fp2 = buildFixtureProjection(f2, 1.1, 1.4);
 
         Player dgwPlayer = buildPlayer(10, 1001, "DGW Star", dgwTeam);
+        PlayerMarketInfo marketInfo = new PlayerMarketInfo();
+        marketInfo.setCurrentPrice(8.5);
+        marketInfo.setNews("Fit");
+        dgwPlayer.setMarketInfo(marketInfo);
         Player bgwPlayer = buildPlayer(20, 2001, "BGW Player", bgwTeam);
 
         // Pre-existing log for fixture 101 only
@@ -83,9 +88,10 @@ class GameweekProjectionBatchServiceTest {
         projF2.setProjectedXp(4.8);
 
         when(gameweekRepository.findById(gwId)).thenReturn(Optional.of(gw));
-        when(fixtureProjectionService.calculateAndPersistProjections(gwId)).thenReturn(List.of(fp1, fp2));
         when(fixtureRepository.findByGameweek(gwId)).thenReturn(List.of(f1, f2));
         when(playerRepository.findAll()).thenReturn(List.of(dgwPlayer, bgwPlayer));
+        when(fixtureProjectionService.calculateAndPersistProjections(eq(gwId), anyList(), anyList()))
+                .thenReturn(List.of(fp1, fp2));
         when(logRepository.findAllSettledLogsUpToGameweek(eq(gwId), anyString())).thenReturn(List.of());
         when(logRepository.findAllByGameweekIdAndSeason(eq(gwId), anyString())).thenReturn(List.of(existingLogF1));
 
@@ -102,6 +108,9 @@ class GameweekProjectionBatchServiceTest {
         )).thenReturn(projF2);
 
         batchService.runProjectionsForGameweek(gwId);
+
+        // Verify playerRepository.findAll() is loaded only once per GW run
+        verify(playerRepository, times(1)).findAll();
 
         // Verify DGW player evaluated twice (once per fixture), BGW player never evaluated
         verify(playerProjectionService, times(2)).calculatePlayerProjection(eq(dgwPlayer), any(TeamStrengthProjection.class), anyList());
@@ -122,6 +131,15 @@ class GameweekProjectionBatchServiceTest {
         assertThat(log101.getProjection().getProjectedXp()).isEqualTo(6.2);
         assertThat(log102.getId()).isNull();
         assertThat(log102.getProjection().getProjectedXp()).isEqualTo(4.8);
+
+        // Verify each log received an independent copy of PlayerMarketInfo
+        assertThat(log101.getMarketInfo()).isNotSameAs(marketInfo);
+        assertThat(log102.getMarketInfo()).isNotSameAs(marketInfo);
+        assertThat(log101.getMarketInfo()).isNotSameAs(log102.getMarketInfo());
+        assertThat(log101.getMarketInfo().getCurrentPrice()).isEqualTo(8.5);
+        assertThat(log101.getMarketInfo().getNews()).isEqualTo("Fit");
+        assertThat(log102.getMarketInfo().getCurrentPrice()).isEqualTo(8.5);
+        assertThat(log102.getMarketInfo().getNews()).isEqualTo("Fit");
     }
 
     private Team buildTeam(int id, String shortName) {

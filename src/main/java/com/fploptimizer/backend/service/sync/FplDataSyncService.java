@@ -13,8 +13,12 @@ import com.fploptimizer.backend.repository.GameweekRepository;
 import com.fploptimizer.backend.repository.PlayerRepository;
 import com.fploptimizer.backend.repository.TeamRepository;
 import lombok.RequiredArgsConstructor;
+import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -40,10 +44,17 @@ public class FplDataSyncService {
     private final GameweekRepository gameweekRepository;
     private final FplApiClient fplApiClient;
 
+    @Setter(onMethod_ = {@Autowired, @Lazy})
+    private FplDataSyncService self;
+
+    private FplDataSyncService txProxy() {
+        return self != null ? self : this;
+    }
+
     /**
      * Triggers the full static ingestion cycle.
-     * Ingests and batch-persists teams, players, gameweek schedule states, and fixtures
-     * sequentially to respect database relational constraints.
+     * Fetches external data outside DB transactions, then persists teams, players,
+     * gameweeks, and fixtures via transactional methods.
      */
     public void fetchStaticData() {
         FplStaticResponseDto response = fplApiClient.getStaticData();
@@ -53,9 +64,9 @@ public class FplDataSyncService {
             return;
         }
 
-        syncTeams(response);
-        syncPlayers(response);
-        syncGameweeks(response);
+        txProxy().syncTeams(response);
+        txProxy().syncPlayers(response);
+        txProxy().syncGameweeks(response);
         syncFixtures();
     }
 
@@ -66,6 +77,7 @@ public class FplDataSyncService {
      *
      * @param response the static metadata payload containing the teams collection
      */
+    @Transactional
     public void syncTeams(FplStaticResponseDto response) {
         if (response == null || response.getTeams() == null) {
             return;
@@ -93,6 +105,7 @@ public class FplDataSyncService {
      *
      * @param response the static metadata payload containing the player elements collection
      */
+    @Transactional
     public void syncPlayers(FplStaticResponseDto response) {
         if (response == null || response.getPlayers() == null) {
             return;
@@ -127,6 +140,7 @@ public class FplDataSyncService {
      *
      * @param response the static metadata payload containing the events/gameweeks collection
      */
+    @Transactional
     public void syncGameweeks(FplStaticResponseDto response) {
         if (response == null || response.getGameweeks() == null) {
             return;
@@ -157,6 +171,15 @@ public class FplDataSyncService {
     public void syncFixtures() {
         FixtureDto[] fixtureDtos = fplApiClient.getFixtures();
 
+        if (fixtureDtos == null) {
+            return;
+        }
+
+        txProxy().persistFixtures(fixtureDtos);
+    }
+
+    @Transactional
+    public void persistFixtures(FixtureDto[] fixtureDtos) {
         if (fixtureDtos == null) {
             return;
         }

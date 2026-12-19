@@ -1,8 +1,11 @@
 package com.fploptimizer.backend.repository;
 
+import com.fploptimizer.backend.dto.advisor.VfmPlayerAggregate;
 import com.fploptimizer.backend.entity.Fixture;
 import com.fploptimizer.backend.entity.Player;
 import com.fploptimizer.backend.entity.PlayerGameweekLog;
+import com.fploptimizer.backend.entity.Position;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -32,7 +35,8 @@ public interface PlayerGameweekLogRepository extends JpaRepository<PlayerGamewee
 
     @Query("""
     SELECT log FROM PlayerGameweekLog log
-    WHERE log.player.code IN :playerCodes
+    JOIN FETCH log.player p
+    WHERE p.code IN :playerCodes
       AND log.gameweek.id = :gameweekId
       AND log.season = :season
 """)
@@ -66,6 +70,7 @@ public interface PlayerGameweekLogRepository extends JpaRepository<PlayerGamewee
     @Query("""
     SELECT log FROM PlayerGameweekLog log
     JOIN FETCH log.player p
+    LEFT JOIN FETCH p.team
     WHERE log.gameweek.id = :gameweekId
       AND log.season = :season
       AND log.projection.projectedXp IS NOT NULL
@@ -73,6 +78,45 @@ public interface PlayerGameweekLogRepository extends JpaRepository<PlayerGamewee
     List<PlayerGameweekLog> findAllByGameweekIdWithPlayer(
             @Param("gameweekId") int gameweekId,
             @Param("season") String season
+    );
+
+    @Query("""
+        SELECT new com.fploptimizer.backend.dto.advisor.VfmPlayerAggregate(
+            p.code,
+            p.id,
+            p.webName,
+            t.shortName,
+            p.position,
+            p.marketInfo.currentPrice,
+            SUM(log.projection.projectedXp),
+            SUM(log.projection.projectedMinutes),
+            p.status,
+            p.marketInfo.news
+        )
+        FROM PlayerGameweekLog log
+        JOIN log.player p
+        LEFT JOIN p.team t
+        WHERE log.gameweek.id = :gameweekId
+          AND log.season = :season
+          AND log.projection.projectedXp IS NOT NULL
+          AND log.projection.projectedMinutes IS NOT NULL
+          AND p.marketInfo.currentPrice IS NOT NULL
+          AND p.marketInfo.currentPrice > 0.0
+          AND (p.status IS NULL OR LOWER(p.status) = 'a')
+          AND (:position IS NULL OR p.position = :position)
+          AND (:maxPrice IS NULL OR p.marketInfo.currentPrice <= :maxPrice)
+        GROUP BY p.code, p.id, p.webName, t.shortName, p.position,
+                 p.marketInfo.currentPrice, p.status, p.marketInfo.news
+        HAVING SUM(log.projection.projectedMinutes) >= :minMinutes
+        ORDER BY (SUM(log.projection.projectedXp) / p.marketInfo.currentPrice) DESC
+    """)
+    List<VfmPlayerAggregate> findTopVfmPlayers(
+            @Param("gameweekId") int gameweekId,
+            @Param("season") String season,
+            @Param("position") Position position,
+            @Param("maxPrice") Double maxPrice,
+            @Param("minMinutes") double minMinutes,
+            Pageable pageable
     );
 
     @Query("""
@@ -85,6 +129,8 @@ public interface PlayerGameweekLogRepository extends JpaRepository<PlayerGamewee
 
     @Query("""
     SELECT log FROM PlayerGameweekLog log
+    JOIN FETCH log.player p
+    JOIN FETCH log.fixture f
     WHERE log.gameweek.id = :gameweekId
       AND log.season = :season
 """)

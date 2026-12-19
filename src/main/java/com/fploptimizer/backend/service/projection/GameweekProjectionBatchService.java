@@ -124,8 +124,17 @@ public class GameweekProjectionBatchService {
 
         log.info("Executing batch projections pipeline for Gameweek {}", gwId);
 
-        // 1. Calculate & Persist Fixture Projections
-        List<FixtureProjection> fixtureProjections = fixtureProjectionService.calculateAndPersistProjections(gwId);
+        // 1. Load fixtures and players once for both fixture and player projections
+        List<Fixture> fixtures = fixtureRepository.findByGameweek(gwId);
+        if (fixtures.isEmpty()) {
+            log.warn("No fixtures found for GW {}. Aborting projections.", gwId);
+            return;
+        }
+        List<Player> allPlayers = playerRepository.findAll();
+
+        // 2. Calculate & Persist Fixture Projections
+        List<FixtureProjection> fixtureProjections = fixtureProjectionService
+                .calculateAndPersistProjections(gwId, fixtures, allPlayers);
         if (fixtureProjections.isEmpty()) {
             log.warn("No fixture projections generated for GW {}. Aborting player projections.", gwId);
             return;
@@ -134,8 +143,7 @@ public class GameweekProjectionBatchService {
         // Map (fixtureId, teamId) to TeamStrengthProjection for O(1) in-memory lookups (DGW-safe)
         Map<FixtureTeamKey, TeamStrengthProjection> teamProjectionsMap = buildTeamProjectionsMap(fixtureProjections);
 
-        // 2. Load scheduled fixtures for this gameweek (list per team to support DGWs)
-        List<Fixture> fixtures = fixtureRepository.findByGameweek(gwId);
+        // 3. Group scheduled fixtures by team to support DGWs
         Map<Integer, List<Fixture>> teamFixturesMap = new HashMap<>();
         for (Fixture f : fixtures) {
             if (f.getHomeTeam() != null) {
@@ -146,8 +154,7 @@ public class GameweekProjectionBatchService {
             }
         }
 
-        // 3. Batch load active players and settled historical logs up to this round
-        List<Player> allPlayers = playerRepository.findAll();
+        // 4. Batch load settled historical logs up to this round
         List<PlayerGameweekLog> allSettledLogs = logRepository.findAllSettledLogsUpToGameweek(gwId, currentSeason);
 
         Map<Integer, List<PlayerGameweekLog>> logsByPlayerCode = allSettledLogs.stream()
@@ -179,7 +186,6 @@ public class GameweekProjectionBatchService {
             }
 
             List<PlayerGameweekLog> playerHistoricalLogs = logsByPlayerCode.getOrDefault(player.getCode(), Collections.emptyList());
-            PlayerMarketInfo marketInfo = player.getMarketInfo();
 
             for (Fixture fixture : teamFixtures) {
                 TeamStrengthProjection teamStrength = teamProjectionsMap.get(new FixtureTeamKey(fixture.getId(), teamId));
@@ -200,7 +206,7 @@ public class GameweekProjectionBatchService {
                 }
 
                 logEntry.setProjection(projection);
-                logEntry.setMarketInfo(marketInfo);
+                logEntry.setMarketInfo(PlayerMarketInfo.copyOf(player.getMarketInfo()));
                 logsToSave.add(logEntry);
             }
         }

@@ -1,5 +1,6 @@
 package com.fploptimizer.backend.service.sync;
 
+import com.fploptimizer.backend.client.FplApiClient;
 import com.fploptimizer.backend.dto.live.LiveElementDto;
 import com.fploptimizer.backend.dto.live.LiveExplainDto;
 import com.fploptimizer.backend.dto.live.LiveGameweekResponseDto;
@@ -8,6 +9,7 @@ import com.fploptimizer.backend.entity.Fixture;
 import com.fploptimizer.backend.entity.Gameweek;
 import com.fploptimizer.backend.entity.Player;
 import com.fploptimizer.backend.entity.PlayerGameweekLog;
+import com.fploptimizer.backend.entity.Team;
 import com.fploptimizer.backend.entity.player.PlayerGameweekProjection;
 import com.fploptimizer.backend.repository.FixtureRepository;
 import com.fploptimizer.backend.repository.GameweekRepository;
@@ -20,7 +22,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.web.client.RestTemplate;
 
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -29,15 +30,13 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class LiveGameweekSyncServiceTest {
 
     @Mock
-    private RestTemplate restTemplate;
+    private FplApiClient fplApiClient;
 
     @Mock
     private PlayerGameweekLogRepository logRepository;
@@ -63,7 +62,7 @@ class LiveGameweekSyncServiceTest {
                 .isInstanceOf(NoSuchElementException.class)
                 .hasMessageContaining("99");
 
-        verifyNoInteractions(restTemplate);
+        verifyNoInteractions(fplApiClient);
     }
 
     @Test
@@ -116,11 +115,16 @@ class LiveGameweekSyncServiceTest {
         response.setElements(List.of(element));
 
         when(gameweekRepository.findById(gwId)).thenReturn(Optional.of(gw));
-        when(restTemplate.getForObject(anyString(), eq(LiveGameweekResponseDto.class))).thenReturn(response);
-        when(logRepository.findByFplPlayerIdAndFixtureIdAndSeason(10, 101, season)).thenReturn(Optional.of(log1));
-        when(logRepository.findByFplPlayerIdAndFixtureIdAndSeason(10, 102, season)).thenReturn(Optional.of(log2));
+        when(fplApiClient.getLiveGameweekData(gwId)).thenReturn(response);
+        when(playerRepository.findAll()).thenReturn(List.of(player));
+        when(fixtureRepository.findByGameweek(gwId)).thenReturn(List.of(log1.getFixture(), log2.getFixture()));
+        when(logRepository.findAllByGameweekIdAndSeason(gwId, season)).thenReturn(List.of(log1, log2));
 
         syncService.syncEntireGameweek(gwId, season);
+
+        verify(logRepository, never()).findByFplPlayerIdAndFixtureIdAndSeason(anyInt(), anyInt(), anyString());
+        verify(playerRepository, never()).findByFplId(anyInt());
+        verify(fixtureRepository, never()).findById(anyInt());
 
         ArgumentCaptor<List<PlayerGameweekLog>> savedCaptor = ArgumentCaptor.forClass(List.class);
         verify(logRepository).saveAll(savedCaptor.capture());
@@ -183,8 +187,10 @@ class LiveGameweekSyncServiceTest {
         response.setElements(List.of(element));
 
         when(gameweekRepository.findById(gwId)).thenReturn(Optional.of(gw));
-        when(restTemplate.getForObject(anyString(), eq(LiveGameweekResponseDto.class))).thenReturn(response);
-        when(logRepository.findByFplPlayerIdAndFixtureIdAndSeason(11, 201, season)).thenReturn(Optional.of(log));
+        when(fplApiClient.getLiveGameweekData(gwId)).thenReturn(response);
+        when(playerRepository.findAll()).thenReturn(List.of(player));
+        when(fixtureRepository.findByGameweek(gwId)).thenReturn(List.of(log.getFixture()));
+        when(logRepository.findAllByGameweekIdAndSeason(gwId, season)).thenReturn(List.of(log));
 
         syncService.syncEntireGameweek(gwId, season);
 
@@ -192,6 +198,74 @@ class LiveGameweekSyncServiceTest {
         assertThat(log.getOutcome().getActualMinutes()).isEqualTo(90);
         assertThat(log.getOutcome().getActualTotalPoints()).isEqualTo(7);
         assertThat(log.getOutcome().getPredictionDelta()).isCloseTo(2.5, within(0.001));
+    }
+
+    @Test
+    @DisplayName("Should create backfill log from pre-loaded maps without per-row lookups")
+    @SuppressWarnings("unchecked")
+    void shouldCreateBackfillLogFromPreloadedMaps() {
+        int gwId = 27;
+        String season = "2026-2027";
+        Gameweek gw = new Gameweek();
+        gw.setId(gwId);
+
+        Team home = new Team();
+        home.setId(1);
+        Team away = new Team();
+        away.setId(2);
+
+        Player player = new Player();
+        player.setId(12);
+        player.setCode(1003);
+        player.setTeam(home);
+        player.setStatus("a");
+
+        Fixture fixture = new Fixture();
+        fixture.setId(301);
+        fixture.setHomeTeam(home);
+        fixture.setAwayTeam(away);
+        fixture.setHomeTeamDifficulty(2);
+        fixture.setAwayTeamDifficulty(4);
+
+        LiveStatsDto stats = new LiveStatsDto();
+        stats.setStarts(1);
+        stats.setMinutes(90);
+        stats.setTotalPoints(6);
+
+        LiveExplainDto explain = new LiveExplainDto();
+        explain.setFixtureId(301);
+
+        LiveElementDto element = new LiveElementDto();
+        element.setId(12);
+        element.setStats(stats);
+        element.setExplain(List.of(explain));
+
+        LiveGameweekResponseDto response = new LiveGameweekResponseDto();
+        response.setElements(List.of(element));
+
+        when(gameweekRepository.findById(gwId)).thenReturn(Optional.of(gw));
+        when(fplApiClient.getLiveGameweekData(gwId)).thenReturn(response);
+        when(playerRepository.findAll()).thenReturn(List.of(player));
+        when(fixtureRepository.findByGameweek(gwId)).thenReturn(List.of(fixture));
+        when(logRepository.findAllByGameweekIdAndSeason(gwId, season)).thenReturn(List.of());
+
+        syncService.syncEntireGameweek(gwId, season);
+
+        verify(logRepository, never()).findByFplPlayerIdAndFixtureIdAndSeason(anyInt(), anyInt(), anyString());
+        verify(playerRepository, never()).findByFplId(anyInt());
+        verify(fixtureRepository, never()).findById(anyInt());
+
+        ArgumentCaptor<List<PlayerGameweekLog>> savedCaptor = ArgumentCaptor.forClass(List.class);
+        verify(logRepository).saveAll(savedCaptor.capture());
+
+        assertThat(savedCaptor.getValue()).hasSize(1);
+        PlayerGameweekLog created = savedCaptor.getValue().get(0);
+        assertThat(created.getPlayer()).isSameAs(player);
+        assertThat(created.getFixture()).isSameAs(fixture);
+        assertThat(created.getIsHome()).isTrue();
+        assertThat(created.getOpponentTeam()).isSameAs(away);
+        assertThat(created.getFixtureDifficulty()).isEqualTo(2);
+        assertThat(created.getOutcome().getActualTotalPoints()).isEqualTo(6);
     }
 
     private PlayerGameweekLog buildLog(Player player, Gameweek gw, int fixtureId, double projectedXp) {

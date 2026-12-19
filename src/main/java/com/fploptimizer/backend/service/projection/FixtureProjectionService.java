@@ -12,10 +12,10 @@ import com.fploptimizer.backend.service.projection.engine.FixtureStrengthEngine;
 import com.fploptimizer.backend.service.projection.model.LeagueStandingsSnapshot;
 import com.fploptimizer.backend.service.projection.model.MatchContext;
 import com.fploptimizer.backend.service.projection.model.TeamStrengthProjection;
-import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -54,18 +54,34 @@ public class FixtureProjectionService {
      * @return list of persisted FixtureProjection entities
      */
     public List<FixtureProjection> calculateAndPersistProjections(int gameweek) {
-        log.info("Starting projection calculation for gameweek: {}", gameweek);
-        Map<Integer, LeagueStandingsSnapshot> standings = leagueStandingsService.calculateStandingsUpToGameweek(gameweek);
-
         List<Fixture> fixtures = fixtureRepository.findByGameweek(gameweek);
         if (fixtures.isEmpty()) {
             log.warn("No fixtures found for gameweek: {}", gameweek);
             return Collections.emptyList();
         }
-
         List<Player> allPlayers = playerRepository.findAll();
+        return calculateAndPersistProjections(gameweek, fixtures, allPlayers);
+    }
 
-        Map<Integer, List<Player>> playersByTeam = allPlayers.stream()
+    /**
+     * Executes team strength and scoreline projections using pre-loaded fixtures and players
+     * to avoid duplicate repository queries within the same batch run.
+     */
+    public List<FixtureProjection> calculateAndPersistProjections(
+            int gameweek,
+            List<Fixture> fixtures,
+            List<Player> allPlayers
+    ) {
+        log.info("Starting projection calculation for gameweek: {}", gameweek);
+        if (fixtures == null || fixtures.isEmpty()) {
+            log.warn("No fixtures found for gameweek: {}", gameweek);
+            return Collections.emptyList();
+        }
+
+        Map<Integer, LeagueStandingsSnapshot> standings = leagueStandingsService.calculateStandingsUpToGameweek(gameweek);
+        List<Player> players = allPlayers != null ? allPlayers : Collections.emptyList();
+
+        Map<Integer, List<Player>> playersByTeam = players.stream()
                 .filter(p -> p.getTeam() != null)
                 .collect(Collectors.groupingBy(p -> p.getTeam().getId()));
 
