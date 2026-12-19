@@ -7,15 +7,24 @@ import com.fploptimizer.backend.entity.Team;
 import com.fploptimizer.backend.entity.player.PlayerAdvancedMetrics;
 import com.fploptimizer.backend.entity.player.PlayerMarketInfo;
 import com.fploptimizer.backend.entity.player.PlayerPerformance;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 /*
     Used to map attributes from PlayerDto to Player
  */
+@Slf4j
 @Component
 public class PlayerMapper {
 
     public Player toEntity(PlayerDto dto, Team team) {
         if (dto == null) {
+            return null;
+        }
+
+        Position position = Position.fromElementTypeIdOptional(dto.getPosition()).orElse(null);
+        if (position == null) {
+            log.warn("Skipping element id={} ({}) with unsupported element_type={}",
+                    dto.getId(), dto.getWebName(), dto.getPosition());
             return null;
         }
 
@@ -27,7 +36,7 @@ public class PlayerMapper {
         player.setWebName(dto.getWebName());
         player.setFirstName(dto.getFirstName());
         player.setLastName(dto.getLastName());
-        player.setPosition(Position.fromElementTypeId(dto.getPosition()));
+        player.setPosition(position);
         player.setStatus(dto.getStatus());
         player.setTeam(team);
         player.setPenaltiesOrder(dto.getPenaltiesOrder());

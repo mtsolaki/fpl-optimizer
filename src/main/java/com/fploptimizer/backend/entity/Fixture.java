@@ -6,7 +6,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 /*
     This class corresponds to PostgreSQL table "Fixtures"
@@ -22,7 +22,7 @@ public class Fixture {
     private int  id;
 
     private Integer gameweek;
-    private LocalDateTime kickoffTime;
+    private Instant kickoffTime;
 
     private Integer homeTeamDifficulty;
     private Integer awayTeamDifficulty;

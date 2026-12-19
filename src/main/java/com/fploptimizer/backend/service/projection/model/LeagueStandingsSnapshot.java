@@ -33,10 +33,10 @@ public record LeagueStandingsSnapshot(
     }
 
     public boolean isInRelegationZone() {
-        return position >= RELEGATION_CUTOFF;
+        return position != null && position >= RELEGATION_CUTOFF;
     }
 
     public boolean isInEuropeanSpots() {
-        return position <= EUROPEAN_CUTOFF;
+        return position != null && position <= EUROPEAN_CUTOFF;
     }
 }

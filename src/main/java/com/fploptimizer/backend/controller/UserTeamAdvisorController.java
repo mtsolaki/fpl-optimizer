@@ -54,6 +54,10 @@ public class UserTeamAdvisorController {
             @PathVariable int teamId,
             @RequestParam(required = false) Integer gameweek
     ) {
+        if (teamId <= 0) {
+            throw new IllegalArgumentException("teamId must be greater than 0");
+        }
+        validateGameweek(gameweek);
         int targetGw = (gameweek != null) ? gameweek : gameweekService.getNextGameweekId();
 
         log.info("Received lineup optimization request for teamId: {}, gameweek: {}", teamId, targetGw);
@@ -89,9 +93,19 @@ public class UserTeamAdvisorController {
             @RequestParam(defaultValue = "60.0") double minMinutes,
             @RequestParam(defaultValue = "20") int limit
     ) {
+        validateGameweek(gameweek);
+        if (limit < 1 || limit > 100) {
+            throw new IllegalArgumentException("limit must be between 1 and 100");
+        }
         int targetGw = (gameweek != null) ? gameweek : gameweekService.getNextGameweekId();
         log.info("Fetching VFM players for GW {}, position: {}, maxPrice: {}", targetGw, position, maxPrice);
         List<VfmPlayerDto> result = playerVfmService.getTopVfmPlayers(targetGw, position, maxPrice, minMinutes, limit);
         return ResponseEntity.ok(result);
+    }
+
+    private void validateGameweek(Integer gameweek) {
+        if (gameweek != null && (gameweek < 1 || gameweek > 38)) {
+            throw new IllegalArgumentException("gameweek must be between 1 and 38");
+        }
     }
 }

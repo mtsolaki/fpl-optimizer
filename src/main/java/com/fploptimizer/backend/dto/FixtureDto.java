@@ -1,11 +1,12 @@
 package com.fploptimizer.backend.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 /*
     DTO's show the exact formation of the incoming JSON file.
@@ -14,6 +15,7 @@ import java.time.LocalDateTime;
 @Getter
 @Setter
 @NoArgsConstructor
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class FixtureDto {
     
     @JsonProperty("id")
@@ -23,7 +25,7 @@ public class FixtureDto {
     private Integer gameweek;
 
     @JsonProperty("kickoff_time")
-    private LocalDateTime kickoffTime;
+    private Instant kickoffTime;
 
     @JsonProperty("team_h")
     private Integer homeTeamId;

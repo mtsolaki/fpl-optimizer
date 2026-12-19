@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.NoSuchElementException;
 
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -147,5 +148,55 @@ class UserTeamAdvisorControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].webName").value("De Cuyper"))
                 .andExpect(jsonPath("$[0].vfmScore").value(1.176));
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/advisor/lineup/{teamId} should return 400 for non-positive teamId")
+    void shouldRejectNonPositiveTeamId() throws Exception {
+        mockMvc.perform(get("/api/v1/advisor/lineup/0").param("gameweek", "7"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        mockMvc.perform(get("/api/v1/advisor/lineup/-1").param("gameweek", "7"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        verifyNoInteractions(userLineupOptimizerService);
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/advisor/lineup/{teamId} should return 400 for out-of-range gameweek")
+    void shouldRejectInvalidLineupGameweek() throws Exception {
+        mockMvc.perform(get("/api/v1/advisor/lineup/123").param("gameweek", "0"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        mockMvc.perform(get("/api/v1/advisor/lineup/123").param("gameweek", "39"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        verifyNoInteractions(userLineupOptimizerService);
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/advisor/vfm should return 400 for out-of-range gameweek or limit")
+    void shouldRejectInvalidVfmParams() throws Exception {
+        mockMvc.perform(get("/api/v1/advisor/vfm").param("gameweek", "0"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        mockMvc.perform(get("/api/v1/advisor/vfm").param("gameweek", "39"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        mockMvc.perform(get("/api/v1/advisor/vfm").param("gameweek", "7").param("limit", "0"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        mockMvc.perform(get("/api/v1/advisor/vfm").param("gameweek", "7").param("limit", "101"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        verifyNoInteractions(playerVfmService);
     }
 }

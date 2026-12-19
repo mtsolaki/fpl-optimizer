@@ -5,6 +5,7 @@ import com.fploptimizer.backend.dto.*;
 import com.fploptimizer.backend.entity.Fixture;
 import com.fploptimizer.backend.entity.Gameweek;
 import com.fploptimizer.backend.entity.Player;
+import com.fploptimizer.backend.entity.Position;
 import com.fploptimizer.backend.entity.Team;
 import com.fploptimizer.backend.mapper.PlayerMapper;
 import com.fploptimizer.backend.repository.FixtureRepository;
@@ -100,9 +101,19 @@ public class FplDataSyncService {
         List<Player> playersToSave = new ArrayList<>();
 
         for (PlayerDto dto : response.getPlayers()) {
-            Team team = teamRepository.getReferenceById(dto.getTeamId());
+            if (dto == null) {
+                continue;
+            }
+            if (Position.fromElementTypeIdOptional(dto.getPosition()).isEmpty()) {
+                log.warn("Skipping FPL element id={} ({}) with unsupported element_type={}",
+                        dto.getId(), dto.getWebName(), dto.getPosition());
+                continue;
+            }
+            Team team = dto.getTeamId() != null ? teamRepository.getReferenceById(dto.getTeamId()) : null;
             Player player = playerMapper.toEntity(dto, team);
-            playersToSave.add(player);
+            if (player != null) {
+                playersToSave.add(player);
+            }
         }
 
         playerRepository.saveAll(playersToSave);

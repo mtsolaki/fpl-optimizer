@@ -44,17 +44,33 @@ public class LeagueStandingsService {
         List<Fixture> finishedFixtures = fixtureRepository.findByFinishedTrueAndGameweekLessThan(gameweek);
 
         Map<Integer, TeamStandingRow> standingsMap = new HashMap<>();
-        for (Team team : allTeams) {
-            standingsMap.put(team.getId(), new TeamStandingRow(team.getId()));
+        if (allTeams != null) {
+            for (Team team : allTeams) {
+                if (team != null) {
+                    standingsMap.put(team.getId(), new TeamStandingRow(team.getId()));
+                }
+            }
         }
 
-        for (Fixture fixture : finishedFixtures) {
-            if (fixture.getHomeTeamScore() != null && fixture.getAwayTeamScore() != null) {
-                int homeId = fixture.getHomeTeam().getId();
-                int awayId = fixture.getAwayTeam().getId();
+        if (finishedFixtures != null) {
+            for (Fixture fixture : finishedFixtures) {
+                if (fixture == null
+                        || fixture.getHomeTeam() == null
+                        || fixture.getAwayTeam() == null
+                        || fixture.getHomeTeamScore() == null
+                        || fixture.getAwayTeamScore() == null) {
+                    continue;
+                }
 
-                standingsMap.get(homeId).recordResult(fixture.getHomeTeamScore(), fixture.getAwayTeamScore());
-                standingsMap.get(awayId).recordResult(fixture.getAwayTeamScore(), fixture.getHomeTeamScore());
+                TeamStandingRow homeRow = standingsMap.get(fixture.getHomeTeam().getId());
+                TeamStandingRow awayRow = standingsMap.get(fixture.getAwayTeam().getId());
+
+                if (homeRow != null) {
+                    homeRow.recordResult(fixture.getHomeTeamScore(), fixture.getAwayTeamScore());
+                }
+                if (awayRow != null) {
+                    awayRow.recordResult(fixture.getAwayTeamScore(), fixture.getHomeTeamScore());
+                }
             }
         }
 

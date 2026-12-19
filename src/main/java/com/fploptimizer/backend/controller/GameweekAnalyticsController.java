@@ -49,6 +49,9 @@ public class GameweekAnalyticsController {
     public ResponseEntity<List<PlayerGameweekReportDto>> getGameweekReport(
             @RequestParam(required = false) Integer gameweek) {
 
+        if (gameweek != null && (gameweek < 1 || gameweek > 38)) {
+            throw new IllegalArgumentException("gameweek must be between 1 and 38");
+        }
         int targetGw = (gameweek != null) ? gameweek : gameweekService.getNextGameweekId();
         List<PlayerGameweekReportDto> reports = analyticsService.getGameweekPlayerReports(targetGw);
 

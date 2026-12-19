@@ -116,10 +116,16 @@ public class UserLineupOptimizerService {
         if (bestStarters.isEmpty()) {
             log.warn("Could not form a standard 11-player lineup for team {}. Using available squad.", teamId);
             bestStarters = new ArrayList<>(squad);
+            maxTotalXp = bestStarters.stream()
+                    .mapToDouble(SquadCandidate::projectedXp)
+                    .sum();
         }
 
         // 5. Order starting eleven tactically by position (GKP -> DEF -> MID -> FWD)
-        bestStarters.sort(Comparator.comparing(c -> c.player().getPosition()));
+        bestStarters.sort(Comparator.comparing(
+                c -> c.player().getPosition(),
+                Comparator.nullsLast(Comparator.naturalOrder())
+        ));
 
         // 6. Order substitute bench: Goalkeeper backup always first, outfield subs ranked by descending xP
         List<SquadCandidate> outfieldBench = bestBench.stream()
@@ -128,7 +134,7 @@ public class UserLineupOptimizerService {
                 .toList();
 
         List<SquadCandidate> sortedBench = new ArrayList<>();
-        if (benchGkp != null) {
+        if (benchGkp != null && bestBench.contains(benchGkp)) {
             sortedBench.add(benchGkp);
         }
         sortedBench.addAll(outfieldBench);
@@ -148,9 +154,10 @@ public class UserLineupOptimizerService {
                 .toList();
 
         List<LineupPlayerDto> benchDtos = new ArrayList<>();
-        benchDtos.add(toLineupPlayerDto(sortedBench.get(0), false, false, 0)); // GK Substitute (Order 0)
-        for (int i = 1; i < sortedBench.size(); i++) {
-            benchDtos.add(toLineupPlayerDto(sortedBench.get(i), false, false, i)); // Outfield Subs (Orders 1, 2, 3)
+        int outfieldOrder = 1;
+        for (SquadCandidate sub : sortedBench) {
+            int order = sub.equals(benchGkp) ? 0 : outfieldOrder++;
+            benchDtos.add(toLineupPlayerDto(sub, false, false, order));
         }
 
         FplUserPicksResponse.EntryHistory history = picksResponse.entryHistory();
@@ -184,6 +191,9 @@ public class UserLineupOptimizerService {
             boolean isViceCaptain,
             Integer benchOrder
     ) {
+        if (candidate == null) {
+            return null;
+        }
         Player p = candidate.player();
         Double price = (p.getMarketInfo() != null && p.getMarketInfo().getCurrentPrice() != null)
                 ? p.getMarketInfo().getCurrentPrice()
@@ -219,26 +229,40 @@ public class UserLineupOptimizerService {
             FplUserPicksResponse picksResponse,
             int gameweek
     ) {
+        if (picksResponse == null || picksResponse.picks() == null || picksResponse.picks().isEmpty()) {
+            return Collections.emptyList();
+        }
+
         List<Integer> fplIds = picksResponse.picks().stream()
+                .filter(p -> p != null && p.elementId() != null)
                 .map(FplUserPicksResponse.PickItem::elementId)
                 .toList();
+        if (fplIds.isEmpty()) {
+            return Collections.emptyList();
+        }
 
         // 1. Batch load player entities
         List<Player> players = playerRepository.findByFplIdIn(fplIds);
+        if (players == null || players.isEmpty()) {
+            return Collections.emptyList();
+        }
         Map<Integer, Player> playerByFplId = players.stream()
-                .collect(Collectors.toMap(Player::getId, p -> p));
+                .collect(Collectors.toMap(Player::getId, p -> p, (existing, replacement) -> existing));
 
         // 2. Batch load gameweek projections (grouped to aggregate Double Gameweek fixtures safely)
         List<Integer> playerCodes = players.stream().map(Player::getCode).toList();
         Map<Integer, List<PlayerGameweekLog>> logsByCode = playerGameweekLogRepository
                 .findByPlayerCodeInAndGameweekIdAndSeason(playerCodes, gameweek, currentSeason)
                 .stream()
-                .filter(l -> l.getPlayer() != null)
+                .filter(l -> l != null && l.getPlayer() != null)
                 .collect(Collectors.groupingBy(l -> l.getPlayer().getCode()));
 
         // 3. Assemble candidate records
         List<SquadCandidate> candidates = new ArrayList<>();
         for (FplUserPicksResponse.PickItem pick : picksResponse.picks()) {
+            if (pick == null || pick.elementId() == null) {
+                continue;
+            }
             Player player = playerByFplId.get(pick.elementId());
             if (player == null) {
                 log.warn("Player with FPL ID {} not found in local DB", pick.elementId());
@@ -247,20 +271,22 @@ public class UserLineupOptimizerService {
 
             List<PlayerGameweekLog> playerLogs = logsByCode.getOrDefault(player.getCode(), List.of());
             double xp = playerLogs.stream()
-                    .filter(l -> l.getProjection() != null && l.getProjection().getProjectedXp() != null)
+                    .filter(l -> l != null && l.getProjection() != null && l.getProjection().getProjectedXp() != null)
                     .mapToDouble(l -> l.getProjection().getProjectedXp())
                     .sum();
             double minutes = playerLogs.stream()
-                    .filter(l -> l.getProjection() != null && l.getProjection().getProjectedMinutes() != null)
+                    .filter(l -> l != null && l.getProjection() != null && l.getProjection().getProjectedMinutes() != null)
                     .mapToDouble(l -> l.getProjection().getProjectedMinutes())
                     .sum();
+
+            String news = player.getMarketInfo() != null ? player.getMarketInfo().getNews() : null;
 
             candidates.add(new SquadCandidate(
                     player,
                     xp,
                     minutes,
                     player.getStatus() != null ? player.getStatus() : "a",
-                    player.getMarketInfo().getNews()
+                    news
             ));
         }
 
@@ -276,6 +302,9 @@ public class UserLineupOptimizerService {
      * @return CaptaincyPick record with designated captain and vice-captain
      */
     private CaptaincyPick selectCaptains(List<SquadCandidate> starters) {
+        if (starters == null || starters.isEmpty()) {
+            return new CaptaincyPick(null, null);
+        }
         // Filter candidates through the safety lock criteria
         List<SquadCandidate> safeCandidates = starters.stream()
                 .filter(c -> "a".equalsIgnoreCase(c.status()) && c.projectedMinutes() >= 70.0)
@@ -340,6 +369,7 @@ public class UserLineupOptimizerService {
      */
     private Map<Position, List<SquadCandidate>> groupAndSortByPosition(List<SquadCandidate> squad) {
         Map<Position, List<SquadCandidate>> byPosition = squad.stream()
+                .filter(c -> c.player() != null && c.player().getPosition() != null)
                 .collect(Collectors.groupingBy(c -> c.player().getPosition()));
 
         for (List<SquadCandidate> list : byPosition.values()) {

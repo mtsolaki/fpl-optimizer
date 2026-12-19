@@ -4,6 +4,8 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
 import lombok.Getter;
 
+import java.util.Optional;
+
 @Getter
 public enum Position {
     GKP(1, "Goalkeeper"),
@@ -30,6 +32,21 @@ public enum Position {
             }
         }
         throw new IllegalArgumentException("Unknown FPL element_type: " + elementTypeId);
+    }
+
+    /**
+     * Safely resolves an FPL element_type ID (1..4) without throwing for unsupported values.
+     */
+    public static Optional<Position> fromElementTypeIdOptional(Integer elementTypeId) {
+        if (elementTypeId == null) {
+            return Optional.empty();
+        }
+        for (Position position : values()) {
+            if (position.getElementTypeId() == elementTypeId) {
+                return Optional.of(position);
+            }
+        }
+        return Optional.empty();
     }
 
     /**

@@ -235,4 +235,115 @@ class UserLineupOptimizerServiceTest {
         assertThat(result.captain().projectedXp()).isEqualTo(10.0);
         assertThat(result.captain().projectedMinutes()).isEqualTo(155.0);
     }
+
+    @Test
+    @DisplayName("Should handle null picks list cleanly without crashing")
+    void shouldHandleNullPicksList() {
+        FplUserPicksResponse picksResponse = new FplUserPicksResponse(null, null);
+        when(fplApiClient.getUserPicks(eq(123), eq(7))).thenReturn(Optional.of(picksResponse));
+
+        UserLineupResponseDto result = lineupOptimizerService.optimizeUserLineup(123, 7);
+
+        assertThat(result).isNotNull();
+        assertThat(result.starters()).isEmpty();
+        assertThat(result.bench()).isEmpty();
+        assertThat(result.captain()).isNull();
+        assertThat(result.viceCaptain()).isNull();
+        assertThat(result.totalProjectedXp()).isEqualTo(0.0);
+    }
+
+    @Test
+    @DisplayName("Should handle empty resolved squad cleanly without IndexOutOfBoundsException")
+    void shouldHandleEmptyResolvedSquad() {
+        FplUserPicksResponse picksResponse = new FplUserPicksResponse(null, mockPicks);
+        when(fplApiClient.getUserPicks(eq(123), eq(7))).thenReturn(Optional.of(picksResponse));
+        when(playerRepository.findByFplIdIn(anyList())).thenReturn(List.of());
+
+        UserLineupResponseDto result = lineupOptimizerService.optimizeUserLineup(123, 7);
+
+        assertThat(result).isNotNull();
+        assertThat(result.starters()).isEmpty();
+        assertThat(result.bench()).isEmpty();
+        assertThat(result.captain()).isNull();
+        assertThat(result.viceCaptain()).isNull();
+        assertThat(result.totalProjectedXp()).isEqualTo(0.0);
+    }
+
+    @Test
+    @DisplayName("Should handle null projection and null marketInfo safely")
+    void shouldHandleNullProjectionAndNullMarketInfo() {
+        mockPlayers.forEach(p -> p.setMarketInfo(null));
+        mockLogs.forEach(l -> l.setProjection(null));
+
+        FplUserPicksResponse picksResponse = new FplUserPicksResponse(null, mockPicks);
+        when(fplApiClient.getUserPicks(eq(123), eq(7))).thenReturn(Optional.of(picksResponse));
+        when(playerRepository.findByFplIdIn(anyList())).thenReturn(mockPlayers);
+        when(playerGameweekLogRepository.findByPlayerCodeInAndGameweekIdAndSeason(anyList(), eq(7), anyString()))
+                .thenReturn(mockLogs);
+
+        UserLineupResponseDto result = lineupOptimizerService.optimizeUserLineup(123, 7);
+
+        assertThat(result).isNotNull();
+        assertThat(result.starters()).hasSize(11);
+        assertThat(result.bench()).hasSize(4);
+        assertThat(result.totalProjectedXp()).isEqualTo(0.0);
+        assertThat(result.starters()).allSatisfy(p -> {
+            assertThat(p.currentPrice()).isNull();
+            assertThat(p.news()).isNull();
+            assertThat(p.projectedXp()).isEqualTo(0.0);
+            assertThat(p.projectedMinutes()).isEqualTo(0.0);
+        });
+    }
+
+    @Test
+    @DisplayName("Should compute fallback totalProjectedXp and keep bench empty when fewer than 11 players are available")
+    void shouldComputeFallbackXpAndEmptyBenchWhenSquadIncomplete() {
+        // 2 GKPs (4.0, 1.0) + 2 DEFs (5.0, 4.0) = 4 players, sum = 14.0, best safe captain = DEF 1 (5.0)
+        List<FplUserPicksResponse.PickItem> shortPicks = mockPicks.subList(0, 4);
+        List<Player> shortPlayers = mockPlayers.subList(0, 4);
+        List<PlayerGameweekLog> shortLogs = mockLogs.subList(0, 4);
+
+        FplUserPicksResponse picksResponse = new FplUserPicksResponse(null, shortPicks);
+        when(fplApiClient.getUserPicks(eq(123), eq(7))).thenReturn(Optional.of(picksResponse));
+        when(playerRepository.findByFplIdIn(anyList())).thenReturn(shortPlayers);
+        when(playerGameweekLogRepository.findByPlayerCodeInAndGameweekIdAndSeason(anyList(), eq(7), anyString()))
+                .thenReturn(shortLogs);
+
+        UserLineupResponseDto result = lineupOptimizerService.optimizeUserLineup(123, 7);
+
+        assertThat(result.starters()).hasSize(4);
+        assertThat(result.bench()).isEmpty();
+        assertThat(result.captain()).isNotNull();
+        assertThat(result.captain().webName()).isEqualTo("DEF 1");
+        assertThat(result.totalProjectedXp()).isEqualTo(19.0); // 14.0 starters + 5.0 captain bonus
+    }
+
+    @Test
+    @DisplayName("Should assign benchOrder 1..N to outfield subs when backup goalkeeper is absent")
+    void shouldAssignOutfieldBenchOrdersWithoutBackupGoalkeeper() {
+        // Remove backup goalkeeper (code 102, fplId 2) -> 14 players: 1 GKP, 5 DEF, 5 MID, 3 FWD
+        List<FplUserPicksResponse.PickItem> noBackupGkpPicks = mockPicks.stream()
+                .filter(p -> p.elementId() != 2)
+                .toList();
+        List<Player> noBackupGkpPlayers = mockPlayers.stream()
+                .filter(p -> p.getCode() != 102)
+                .toList();
+        List<PlayerGameweekLog> noBackupGkpLogs = mockLogs.stream()
+                .filter(l -> l.getPlayer().getCode() != 102)
+                .toList();
+
+        FplUserPicksResponse picksResponse = new FplUserPicksResponse(null, noBackupGkpPicks);
+        when(fplApiClient.getUserPicks(eq(123), eq(7))).thenReturn(Optional.of(picksResponse));
+        when(playerRepository.findByFplIdIn(anyList())).thenReturn(noBackupGkpPlayers);
+        when(playerGameweekLogRepository.findByPlayerCodeInAndGameweekIdAndSeason(anyList(), eq(7), anyString()))
+                .thenReturn(noBackupGkpLogs);
+
+        UserLineupResponseDto result = lineupOptimizerService.optimizeUserLineup(123, 7);
+
+        assertThat(result.starters()).hasSize(11);
+        assertThat(result.bench()).hasSize(3);
+        assertThat(result.bench().get(0).benchOrder()).isEqualTo(1);
+        assertThat(result.bench().get(1).benchOrder()).isEqualTo(2);
+        assertThat(result.bench().get(2).benchOrder()).isEqualTo(3);
+    }
 }

@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 
 @RestControllerAdvice
 @Slf4j
@@ -16,23 +17,25 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(NoSuchElementException.class)
     public ResponseEntity<Map<String, Object>> handleNotFound(NoSuchElementException ex) {
-        log.warn("Resource not found: {}", ex.getMessage());
+        String message = Objects.requireNonNullElse(ex.getMessage(), "Requested resource was not found.");
+        log.warn("Resource not found: {}", message);
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
                 "timestamp", LocalDateTime.now(),
                 "status", HttpStatus.NOT_FOUND.value(),
                 "error", "Not Found",
-                "message", ex.getMessage()
+                "message", message
         ));
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, Object>> handleBadRequest(IllegalArgumentException ex) {
-        log.warn("Bad request: {}", ex.getMessage());
+        String message = Objects.requireNonNullElse(ex.getMessage(), "Invalid request parameters.");
+        log.warn("Bad request: {}", message);
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of(
                 "timestamp", LocalDateTime.now(),
                 "status", HttpStatus.BAD_REQUEST.value(),
                 "error", "Bad Request",
-                "message", ex.getMessage()
+                "message", message
         ));
     }
 
