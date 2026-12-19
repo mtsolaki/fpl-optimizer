@@ -12,7 +12,6 @@ import java.util.Optional;
 @Repository
 public interface PlayerRepository extends JpaRepository<Player,Integer> {
 
-    Optional<Player> findById(int id);
     List<Player> findByTeamId(int teamId);
 
     @Query("SELECT p FROM Player p WHERE p.id IN :fplIds")

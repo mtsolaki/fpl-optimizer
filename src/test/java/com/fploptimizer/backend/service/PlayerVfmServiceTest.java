@@ -17,6 +17,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 /**
@@ -115,7 +117,7 @@ class PlayerVfmServiceTest {
     @Test
     @DisplayName("Should filter out injured or low-minute players and rank by VFM score descending")
     void shouldReturnTopVfmPlayersOrderedByScore() {
-        when(playerGameweekLogRepository.findAllByGameweekIdWithPlayer(7)).thenReturn(mockLogs);
+        when(playerGameweekLogRepository.findAllByGameweekIdWithPlayer(eq(7), anyString())).thenReturn(mockLogs);
 
         List<VfmPlayerDto> result = playerVfmService.getTopVfmPlayers(
                 7,
@@ -147,7 +149,7 @@ class PlayerVfmServiceTest {
     @Test
     @DisplayName("Should correctly apply position and maxPrice filters")
     void shouldFilterByPositionAndMaxPrice() {
-        when(playerGameweekLogRepository.findAllByGameweekIdWithPlayer(7)).thenReturn(mockLogs);
+        when(playerGameweekLogRepository.findAllByGameweekIdWithPlayer(eq(7), anyString())).thenReturn(mockLogs);
 
         List<VfmPlayerDto> result = playerVfmService.getTopVfmPlayers(
                 7,

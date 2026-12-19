@@ -6,6 +6,7 @@ import com.fploptimizer.backend.entity.PlayerGameweekLog;
 import com.fploptimizer.backend.repository.PlayerGameweekLogRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,6 +29,9 @@ public class GameweekAnalyticsService {
 
     private final PlayerGameweekLogRepository logRepository;
 
+    @Value("${fpl.current-season:2026-2027}")
+    private String currentSeason = "2026-2027";
+
     /**
      * Retrieves aggregated player projections and realized outcomes for a target gameweek.
      *
@@ -39,7 +43,7 @@ public class GameweekAnalyticsService {
      */
     @Transactional(readOnly = true)
     public List<PlayerGameweekReportDto> getGameweekPlayerReports(int gameweekId) {
-        List<PlayerGameweekLog> logs = logRepository.findAllByGameweekIdWithPlayer(gameweekId);
+        List<PlayerGameweekLog> logs = logRepository.findAllByGameweekIdWithPlayer(gameweekId, currentSeason);
 
         if (logs == null || logs.isEmpty()) {
             log.info("No player logs found for gameweek {}", gameweekId);

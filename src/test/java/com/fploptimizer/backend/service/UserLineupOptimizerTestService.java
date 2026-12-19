@@ -152,7 +152,7 @@ class UserLineupOptimizerServiceTest {
 
         when(fplApiClient.getUserPicks(eq(123), eq(7))).thenReturn(Optional.of(picksResponse));
         when(playerRepository.findByFplIdIn(anyList())).thenReturn(mockPlayers);
-        when(playerGameweekLogRepository.findByPlayerCodeInAndGameweekId(anyList(), eq(7))).thenReturn(mockLogs);
+        when(playerGameweekLogRepository.findByPlayerCodeInAndGameweekIdAndSeason(anyList(), eq(7), anyString())).thenReturn(mockLogs);
 
         UserLineupResponseDto result = lineupOptimizerService.optimizeUserLineup(123, 7);
 
@@ -183,5 +183,56 @@ class UserLineupOptimizerServiceTest {
         assertThat(result.bench().get(3).benchOrder()).isEqualTo(3);
         assertThat(result.bench().get(1).projectedXp()).isGreaterThanOrEqualTo(result.bench().get(2).projectedXp());
         assertThat(result.bench().get(2).projectedXp()).isGreaterThanOrEqualTo(result.bench().get(3).projectedXp());
+    }
+
+    @Test
+    @DisplayName("Should aggregate projected xP and minutes across Double Gameweek fixtures without duplicate key errors")
+    void shouldAggregateXpAndMinutesInDoubleGameweek() {
+        // Replace FWD Safe's single log with two DGW logs: (5.5 xP, 75 mins) + (4.5 xP, 80 mins)
+        Player fwdSafe = mockPlayers.stream()
+                .filter(p -> p.getCode() == 402)
+                .findFirst()
+                .orElseThrow();
+
+        mockLogs.removeIf(l -> l.getPlayer().getCode() == 402);
+
+        Gameweek gw = new Gameweek();
+        gw.setId(7);
+
+        PlayerGameweekProjection proj1 = new PlayerGameweekProjection();
+        proj1.setProjectedXp(5.5);
+        proj1.setProjectedMinutes(75.0);
+        PlayerGameweekLog dgwLog1 = new PlayerGameweekLog();
+        dgwLog1.setPlayer(fwdSafe);
+        dgwLog1.setGameweek(gw);
+        dgwLog1.setProjection(proj1);
+
+        PlayerGameweekProjection proj2 = new PlayerGameweekProjection();
+        proj2.setProjectedXp(4.5);
+        proj2.setProjectedMinutes(80.0);
+        PlayerGameweekLog dgwLog2 = new PlayerGameweekLog();
+        dgwLog2.setPlayer(fwdSafe);
+        dgwLog2.setGameweek(gw);
+        dgwLog2.setProjection(proj2);
+
+        mockLogs.add(dgwLog1);
+        mockLogs.add(dgwLog2);
+
+        FplUserPicksResponse.EntryHistory history = new FplUserPicksResponse.EntryHistory(
+                7, 0, 0, 5L, 1000L, 0, 0
+        );
+        FplUserPicksResponse picksResponse = new FplUserPicksResponse(history, mockPicks);
+
+        when(fplApiClient.getUserPicks(eq(123), eq(7))).thenReturn(Optional.of(picksResponse));
+        when(playerRepository.findByFplIdIn(anyList())).thenReturn(mockPlayers);
+        when(playerGameweekLogRepository.findByPlayerCodeInAndGameweekIdAndSeason(anyList(), eq(7), anyString()))
+                .thenReturn(mockLogs);
+
+        UserLineupResponseDto result = lineupOptimizerService.optimizeUserLineup(123, 7);
+
+        assertThat(result.captain()).isNotNull();
+        assertThat(result.captain().webName()).isEqualTo("FWD Safe");
+        assertThat(result.captain().projectedXp()).isEqualTo(10.0);
+        assertThat(result.captain().projectedMinutes()).isEqualTo(155.0);
     }
 }

@@ -1,6 +1,7 @@
 package com.fploptimizer.backend.service.sync;
 
 import com.fploptimizer.backend.dto.live.LiveElementDto;
+import com.fploptimizer.backend.dto.live.LiveExplainDto;
 import com.fploptimizer.backend.dto.live.LiveGameweekResponseDto;
 import com.fploptimizer.backend.dto.live.LiveStatsDto;
 import com.fploptimizer.backend.entity.Fixture;
@@ -19,7 +20,10 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestTemplate;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.NoSuchElementException;
 
 /**
  * Service responsible for ingesting live and settled match performance statistics for all players.
@@ -52,6 +56,10 @@ public class LiveGameweekSyncService {
      */
     @Transactional
     public void syncEntireGameweek(int gameweekId, String season) {
+        // Fail fast before calling external API if Gameweek entity is missing
+        Gameweek gameweek = gameweekRepository.findById(gameweekId)
+                .orElseThrow(() -> new NoSuchElementException("Gameweek not found with id: " + gameweekId));
+
         String url = "https://fantasy.premierleague.com/api/event/" + gameweekId + "/live/";
 
         log.info("Fetching live stats for GW {} from: {}", gameweekId, url);
@@ -62,9 +70,6 @@ public class LiveGameweekSyncService {
             return;
         }
 
-        // Fetch Gameweek entity once per batch
-        Gameweek gameweek = gameweekRepository.findById(gameweekId).orElse(null);
-
         List<PlayerGameweekLog> logsToSave = new ArrayList<>();
 
         for (LiveElementDto element : response.getElements()) {
@@ -72,26 +77,38 @@ public class LiveGameweekSyncService {
                 continue; // Blank Gameweek for this player
             }
 
-            Integer fixtureId = element.getExplain().getFirst().getFixtureId();
-            if (fixtureId == null) {
+            List<LiveExplainDto> explainEntries = element.getExplain().stream()
+                    .filter(ex -> ex != null && ex.getFixtureId() != null)
+                    .toList();
+
+            if (explainEntries.isEmpty()) {
                 continue;
             }
 
             int fplPlayerId = element.getId();
+            boolean isDoubleGameweek = explainEntries.size() > 1;
 
-            // 1. Find existing log or create a new one (e.g. historical backfill)
-            PlayerGameweekLog logEntry = logRepository
-                    .findByFplPlayerIdAndFixtureIdAndSeason(fplPlayerId, fixtureId, season)
-                    .orElseGet(() -> createNewLog(fplPlayerId, fixtureId, gameweek, season));
+            for (LiveExplainDto explainItem : explainEntries) {
+                int fixtureId = explainItem.getFixtureId();
 
-            if (logEntry == null) {
-                // Skip safely if player or fixture is not found in database
-                continue;
+                // 1. Find existing log or create a new one (e.g. historical backfill)
+                PlayerGameweekLog logEntry = logRepository
+                        .findByFplPlayerIdAndFixtureIdAndSeason(fplPlayerId, fixtureId, season)
+                        .orElseGet(() -> createNewLog(fplPlayerId, fixtureId, gameweek, season));
+
+                if (logEntry == null) {
+                    // Skip safely if player or fixture is not found in database
+                    continue;
+                }
+
+                // 2. Map incoming statistics to the embedded Outcome (per-fixture breakdown in DGWs)
+                if (!isDoubleGameweek) {
+                    mapStatsToOutcome(element.getStats(), logEntry);
+                } else {
+                    mapExplainToOutcome(explainItem, element.getStats(), explainEntries.size(), logEntry);
+                }
+                logsToSave.add(logEntry);
             }
-
-            // 2. Map incoming statistics to the embedded Outcome
-            mapStatsToOutcome(element.getStats(), logEntry);
-            logsToSave.add(logEntry);
         }
 
         // 3. Batch upsert
@@ -118,7 +135,7 @@ public class LiveGameweekSyncService {
             log.setOutcome(outcome);
         }
 
-        outcome.setWasStarter(stats.getStarts() != null && stats.getStarts() == 1);
+        outcome.setWasStarter(stats.getStarts() != null && stats.getStarts() >= 1);
         outcome.setActualMinutes(stats.getMinutes());
         outcome.setActualGoals(stats.getGoalsScored());
         outcome.setActualAssists(stats.getAssists());
@@ -148,6 +165,82 @@ public class LiveGameweekSyncService {
                 && log.getProjection() != null
                 && log.getProjection().getProjectedXp() != null) {
             outcome.setPredictionDelta(stats.getTotalPoints() - log.getProjection().getProjectedXp());
+        }
+    }
+
+    /**
+     * Maps per-fixture explain stats onto the embedded PlayerGameweekOutcome for Double Gameweeks.
+     * Pro-rates GW-only Opta/BPS stats by this fixture's share of total GW minutes.
+     */
+    private void mapExplainToOutcome(
+            LiveExplainDto explainItem,
+            LiveStatsDto gwStats,
+            int fixtureCount,
+            PlayerGameweekLog log
+    ) {
+        PlayerGameweekOutcome outcome = log.getOutcome();
+        if (outcome == null) {
+            outcome = new PlayerGameweekOutcome();
+            log.setOutcome(outcome);
+        }
+
+        Map<String, Integer> valuesById = new HashMap<>();
+        int totalPoints = 0;
+
+        if (explainItem.getStats() != null) {
+            for (LiveExplainDto.ExplainStatDto stat : explainItem.getStats()) {
+                if (stat == null || stat.getIdentifier() == null) continue;
+                int val = stat.getValue() != null ? stat.getValue() : 0;
+                valuesById.merge(stat.getIdentifier(), val, Integer::sum);
+                if (stat.getPoints() != null) {
+                    totalPoints += stat.getPoints();
+                }
+            }
+        }
+
+        int fixtureMinutes = valuesById.getOrDefault("minutes", 0);
+        outcome.setActualMinutes(fixtureMinutes);
+        outcome.setActualGoals(valuesById.getOrDefault("goals_scored", 0));
+        outcome.setActualAssists(valuesById.getOrDefault("assists", 0));
+        outcome.setActualCleanSheets(valuesById.getOrDefault("clean_sheets", 0));
+        outcome.setActualGoalsConceded(valuesById.getOrDefault("goals_conceded", 0));
+        outcome.setActualSaves(valuesById.getOrDefault("saves", 0));
+        outcome.setActualBonus(valuesById.getOrDefault("bonus", 0));
+        outcome.setActualDefensiveContribution(valuesById.getOrDefault("defensive_contribution", 0));
+        outcome.setActualYellowCards(valuesById.getOrDefault("yellow_cards", 0));
+        outcome.setActualRedCards(valuesById.getOrDefault("red_cards", 0));
+        outcome.setActualPenaltiesMissed(valuesById.getOrDefault("penalties_missed", 0));
+        outcome.setActualPenaltiesSaved(valuesById.getOrDefault("penalties_saved", 0));
+        outcome.setActualTotalPoints(totalPoints);
+
+        // Determine whether player started this specific fixture in a DGW
+        int totalStarts = (gwStats != null && gwStats.getStarts() != null) ? gwStats.getStarts() : 0;
+        boolean wasStarter;
+        if (totalStarts >= fixtureCount) {
+            wasStarter = true;
+        } else if (totalStarts == 0) {
+            wasStarter = false;
+        } else {
+            boolean onlyPlayedThisFixture = fixtureMinutes > 0
+                    && gwStats.getMinutes() != null
+                    && gwStats.getMinutes().equals(fixtureMinutes);
+            wasStarter = fixtureMinutes >= 60 || onlyPlayedThisFixture;
+        }
+        outcome.setWasStarter(wasStarter);
+
+        // Pro-rate GW-only Opta/BPS stats by minutes share
+        if (gwStats != null) {
+            int totalGwMinutes = gwStats.getMinutes() != null ? gwStats.getMinutes() : 0;
+            double share = totalGwMinutes > 0 ? (double) fixtureMinutes / totalGwMinutes : 0.0;
+            outcome.setActualBps(gwStats.getBps() != null ? (int) Math.round(gwStats.getBps() * share) : 0);
+            outcome.setActualXg(parseDouble(gwStats.getExpectedGoals()) * share);
+            outcome.setActualXa(parseDouble(gwStats.getExpectedAssists()) * share);
+            outcome.setActualXgc(parseDouble(gwStats.getExpectedGoalsConceded()) * share);
+        }
+
+        // Calculate per-fixture model error: actual - projected
+        if (log.getProjection() != null && log.getProjection().getProjectedXp() != null) {
+            outcome.setPredictionDelta(totalPoints - log.getProjection().getProjectedXp());
         }
     }
 

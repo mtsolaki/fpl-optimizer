@@ -7,6 +7,7 @@ import com.fploptimizer.backend.entity.Position;
 import com.fploptimizer.backend.repository.PlayerGameweekLogRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.Comparator;
@@ -27,6 +28,9 @@ public class PlayerVfmService {
 
     private final PlayerGameweekLogRepository playerGameweekLogRepository;
 
+    @Value("${fpl.current-season:2026-2027}")
+    private String currentSeason = "2026-2027";
+
     /**
      * Resolves the top-ranked players by Value For Money (VFM) efficiency for a given gameweek.
      * Filters out injured, suspended, and rotation-risk players below the playing minutes threshold,
@@ -46,7 +50,7 @@ public class PlayerVfmService {
             double minMinutes,
             int limit
     ) {
-        List<PlayerGameweekLog> logs = playerGameweekLogRepository.findAllByGameweekIdWithPlayer(gameweek);
+        List<PlayerGameweekLog> logs = playerGameweekLogRepository.findAllByGameweekIdWithPlayer(gameweek, currentSeason);
 
         return logs.stream()
                 // 1. Basic checks for projection and price availability

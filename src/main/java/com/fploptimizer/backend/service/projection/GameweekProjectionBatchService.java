@@ -43,7 +43,10 @@ public class GameweekProjectionBatchService {
     private final PlayerProjectionService playerProjectionService;
 
     @Value("${fpl.current-season:2026-2027}")
-    private String currentSeason;
+    private String currentSeason = "2026-2027";
+
+    private record FixtureTeamKey(int fixtureId, int teamId) {}
+    private record PlayerFixtureKey(int playerCode, int fixtureId) {}
 
     /**
      * Self-injected bean proxy ensuring that calls to transactional methods preserve proxy boundaries.
@@ -128,67 +131,78 @@ public class GameweekProjectionBatchService {
             return;
         }
 
-        // Map teamId to TeamStrengthProjection for O(1) in-memory lookups
-        Map<Integer, TeamStrengthProjection> teamProjectionsMap = buildTeamProjectionsMap(fixtureProjections);
+        // Map (fixtureId, teamId) to TeamStrengthProjection for O(1) in-memory lookups (DGW-safe)
+        Map<FixtureTeamKey, TeamStrengthProjection> teamProjectionsMap = buildTeamProjectionsMap(fixtureProjections);
 
-        // 2. Load scheduled fixtures for this gameweek
+        // 2. Load scheduled fixtures for this gameweek (list per team to support DGWs)
         List<Fixture> fixtures = fixtureRepository.findByGameweek(gwId);
-        Map<Integer, Fixture> teamFixtureMap = new HashMap<>();
+        Map<Integer, List<Fixture>> teamFixturesMap = new HashMap<>();
         for (Fixture f : fixtures) {
-            if (f.getHomeTeam() != null) teamFixtureMap.put(f.getHomeTeam().getId(), f);
-            if (f.getAwayTeam() != null) teamFixtureMap.put(f.getAwayTeam().getId(), f);
+            if (f.getHomeTeam() != null) {
+                teamFixturesMap.computeIfAbsent(f.getHomeTeam().getId(), k -> new ArrayList<>()).add(f);
+            }
+            if (f.getAwayTeam() != null) {
+                teamFixturesMap.computeIfAbsent(f.getAwayTeam().getId(), k -> new ArrayList<>()).add(f);
+            }
         }
 
         // 3. Batch load active players and settled historical logs up to this round
         List<Player> allPlayers = playerRepository.findAll();
-        List<PlayerGameweekLog> allSettledLogs = logRepository.findAllSettledLogsUpToGameweek(gwId);
+        List<PlayerGameweekLog> allSettledLogs = logRepository.findAllSettledLogsUpToGameweek(gwId, currentSeason);
 
         Map<Integer, List<PlayerGameweekLog>> logsByPlayerCode = allSettledLogs.stream()
                 .filter(l -> l.getPlayer() != null)
                 .collect(Collectors.groupingBy(l -> l.getPlayer().getCode()));
 
-        // Single bulk query loading existing logs for this gameweek (eliminates 700+ individual queries)
-        Map<Integer, PlayerGameweekLog> existingLogsByPlayerId = logRepository
+        // Single bulk query loading existing logs for this gameweek keyed by (playerCode, fixtureId)
+        Map<PlayerFixtureKey, PlayerGameweekLog> existingLogsByKey = logRepository
                 .findAllByGameweekIdAndSeason(gwId, currentSeason).stream()
-                .filter(l -> l.getPlayer() != null)
+                .filter(l -> l.getPlayer() != null && l.getFixture() != null)
                 .collect(Collectors.toMap(
-                        l -> l.getPlayer().getId(),
+                        l -> new PlayerFixtureKey(l.getPlayer().getCode(), l.getFixture().getId()),
                         l -> l,
                         (existing, replacement) -> existing
                 ));
 
         List<PlayerGameweekLog> logsToSave = new ArrayList<>();
 
-        // 4. Compute model projections for each registered player
+        // 4. Compute model projections for each registered player and each fixture they play
         for (Player player : allPlayers) {
             if (player.getTeam() == null) continue;
 
             int teamId = player.getTeam().getId();
-            Fixture fixture = teamFixtureMap.get(teamId);
-            TeamStrengthProjection teamStrength = teamProjectionsMap.get(teamId);
+            List<Fixture> teamFixtures = teamFixturesMap.get(teamId);
 
             // Skip players whose teams do not play in this gameweek (Blank Gameweek)
-            if (fixture == null || teamStrength == null) {
+            if (teamFixtures == null || teamFixtures.isEmpty()) {
                 continue;
             }
 
             List<PlayerGameweekLog> playerHistoricalLogs = logsByPlayerCode.getOrDefault(player.getCode(), Collections.emptyList());
-
-            // Compute expected points and granular metric projections
-            PlayerGameweekProjection projection = playerProjectionService.calculatePlayerProjection(
-                    player, teamStrength, playerHistoricalLogs);
-
             PlayerMarketInfo marketInfo = player.getMarketInfo();
 
-            // Resolve existing entity or instantiate a new upcoming log
-            PlayerGameweekLog logEntry = existingLogsByPlayerId.get(player.getId());
-            if (logEntry == null) {
-                logEntry = createUpcomingLog(player, fixture, targetGw, currentSeason);
-            }
+            for (Fixture fixture : teamFixtures) {
+                TeamStrengthProjection teamStrength = teamProjectionsMap.get(new FixtureTeamKey(fixture.getId(), teamId));
+                if (teamStrength == null) {
+                    continue;
+                }
 
-            logEntry.setProjection(projection);
-            logEntry.setMarketInfo(marketInfo);
-            logsToSave.add(logEntry);
+                // Compute expected points and granular metric projections for this specific fixture
+                PlayerGameweekProjection projection = playerProjectionService.calculatePlayerProjection(
+                        player, teamStrength, playerHistoricalLogs);
+
+                // Resolve existing entity or instantiate a new upcoming log
+                PlayerFixtureKey logKey = new PlayerFixtureKey(player.getCode(), fixture.getId());
+                PlayerGameweekLog logEntry = existingLogsByKey.get(logKey);
+                if (logEntry == null) {
+                    logEntry = createUpcomingLog(player, fixture, targetGw, currentSeason);
+                    existingLogsByKey.put(logKey, logEntry);
+                }
+
+                logEntry.setProjection(projection);
+                logEntry.setMarketInfo(marketInfo);
+                logsToSave.add(logEntry);
+            }
         }
 
         // 5. Batch persist logs containing updated projections
@@ -231,17 +245,25 @@ public class GameweekProjectionBatchService {
     }
 
     /**
-     * Converts a collection of FixtureProjection records into a fast lookup map keyed by Team ID.
+     * Converts a collection of FixtureProjection records into a fast lookup map keyed by (fixtureId, teamId).
      *
      * @param fps fixture projections list
-     * @return map linking team IDs to their respective strength and goal rate projections
+     * @return map linking (fixtureId, teamId) keys to their respective strength and goal rate projections
      */
-    private Map<Integer, TeamStrengthProjection> buildTeamProjectionsMap(List<FixtureProjection> fps) {
-        Map<Integer, TeamStrengthProjection> map = new HashMap<>();
+    private Map<FixtureTeamKey, TeamStrengthProjection> buildTeamProjectionsMap(List<FixtureProjection> fps) {
+        Map<FixtureTeamKey, TeamStrengthProjection> map = new HashMap<>();
         for (FixtureProjection fp : fps) {
+            Integer fixtureId = fp.getId() != null
+                    ? fp.getId()
+                    : (fp.getFixture() != null ? fp.getFixture().getId() : null);
+            if (fixtureId == null) {
+                continue;
+            }
+
             if (fp.getHomeTeam() != null) {
-                map.put(fp.getHomeTeam().getId(), new TeamStrengthProjection(
-                        fp.getHomeTeam().getId(),
+                int homeTeamId = fp.getHomeTeam().getId();
+                map.put(new FixtureTeamKey(fixtureId, homeTeamId), new TeamStrengthProjection(
+                        homeTeamId,
                         fp.getHomeBaseAttack(),
                         fp.getHomeBaseDefense(),
                         fp.getHomeAttackDegradation(),
@@ -255,8 +277,9 @@ public class GameweekProjectionBatchService {
                 ));
             }
             if (fp.getAwayTeam() != null) {
-                map.put(fp.getAwayTeam().getId(), new TeamStrengthProjection(
-                        fp.getAwayTeam().getId(),
+                int awayTeamId = fp.getAwayTeam().getId();
+                map.put(new FixtureTeamKey(fixtureId, awayTeamId), new TeamStrengthProjection(
+                        awayTeamId,
                         fp.getAwayBaseAttack(),
                         fp.getAwayBaseDefense(),
                         fp.getAwayAttackDegradation(),
@@ -292,7 +315,7 @@ public class GameweekProjectionBatchService {
         }
 
         // 2. Query distinct gameweek IDs already possessing projections
-        Set<Integer> existingProjectionGwIds = logRepository.findGameweekIdsWithProjections();
+        Set<Integer> existingProjectionGwIds = logRepository.findGameweekIdsWithProjections(currentSeason);
 
         // 3. Filter for finished rounds lacking projection data
         List<Integer> missingGwIds = finishedGameweeks.stream()

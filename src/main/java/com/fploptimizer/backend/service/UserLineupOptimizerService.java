@@ -11,6 +11,7 @@ import com.fploptimizer.backend.repository.PlayerGameweekLogRepository;
 import com.fploptimizer.backend.repository.PlayerRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -33,6 +34,9 @@ public class UserLineupOptimizerService {
     private final PlayerRepository playerRepository;
     private final PlayerGameweekLogRepository playerGameweekLogRepository;
     private final FplApiClient fplApiClient;
+
+    @Value("${fpl.current-season:2026-2027}")
+    private String currentSeason = "2026-2027";
 
     /**
      * All 8 legitimate tactical formations permitted under official Fantasy Premier League rules:
@@ -224,12 +228,13 @@ public class UserLineupOptimizerService {
         Map<Integer, Player> playerByFplId = players.stream()
                 .collect(Collectors.toMap(Player::getId, p -> p));
 
-        // 2. Batch load gameweek projections
+        // 2. Batch load gameweek projections (grouped to aggregate Double Gameweek fixtures safely)
         List<Integer> playerCodes = players.stream().map(Player::getCode).toList();
-        Map<Integer, PlayerGameweekLog> logsByCode = playerGameweekLogRepository
-                .findByPlayerCodeInAndGameweekId(playerCodes, gameweek)
+        Map<Integer, List<PlayerGameweekLog>> logsByCode = playerGameweekLogRepository
+                .findByPlayerCodeInAndGameweekIdAndSeason(playerCodes, gameweek, currentSeason)
                 .stream()
-                .collect(Collectors.toMap(log -> log.getPlayer().getCode(), log -> log));
+                .filter(l -> l.getPlayer() != null)
+                .collect(Collectors.groupingBy(l -> l.getPlayer().getCode()));
 
         // 3. Assemble candidate records
         List<SquadCandidate> candidates = new ArrayList<>();
@@ -240,11 +245,15 @@ public class UserLineupOptimizerService {
                 continue;
             }
 
-            PlayerGameweekLog logItem = logsByCode.get(player.getCode());
-            double xp = (logItem != null && logItem.getProjection().getProjectedXp() != null)
-                    ? logItem.getProjection().getProjectedXp() : 0.0;
-            double minutes = (logItem != null && logItem.getProjection().getProjectedMinutes() != null)
-                    ? logItem.getProjection().getProjectedMinutes() : 0.0;
+            List<PlayerGameweekLog> playerLogs = logsByCode.getOrDefault(player.getCode(), List.of());
+            double xp = playerLogs.stream()
+                    .filter(l -> l.getProjection() != null && l.getProjection().getProjectedXp() != null)
+                    .mapToDouble(l -> l.getProjection().getProjectedXp())
+                    .sum();
+            double minutes = playerLogs.stream()
+                    .filter(l -> l.getProjection() != null && l.getProjection().getProjectedMinutes() != null)
+                    .mapToDouble(l -> l.getProjection().getProjectedMinutes())
+                    .sum();
 
             candidates.add(new SquadCandidate(
                     player,

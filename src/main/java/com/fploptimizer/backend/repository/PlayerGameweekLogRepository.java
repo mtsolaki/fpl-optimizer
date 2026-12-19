@@ -13,7 +13,7 @@ import java.util.Optional;
 import java.util.Set;
 
 @Repository
-public interface PlayerGameweekLogRepository extends JpaRepository<PlayerGameweekLog, Integer> {
+public interface PlayerGameweekLogRepository extends JpaRepository<PlayerGameweekLog, Long> {
 
     Optional<PlayerGameweekLog> findByPlayerAndFixtureAndSeason(Player player, Fixture fixture, String season);
 
@@ -34,10 +34,12 @@ public interface PlayerGameweekLogRepository extends JpaRepository<PlayerGamewee
     SELECT log FROM PlayerGameweekLog log
     WHERE log.player.code IN :playerCodes
       AND log.gameweek.id = :gameweekId
+      AND log.season = :season
 """)
-    List<PlayerGameweekLog> findByPlayerCodeInAndGameweekId(
+    List<PlayerGameweekLog> findByPlayerCodeInAndGameweekIdAndSeason(
             @Param("playerCodes") List<Integer> playerCodes,
-            @Param("gameweekId") Integer gameweekId
+            @Param("gameweekId") Integer gameweekId,
+            @Param("season") String season
     );
 
     Optional<List<PlayerGameweekLog>> findByPlayerId(Integer fplPlayerId);
@@ -46,30 +48,40 @@ public interface PlayerGameweekLogRepository extends JpaRepository<PlayerGamewee
     SELECT DISTINCT l.gameweek.id
     FROM PlayerGameweekLog l
     WHERE l.outcome.actualTotalPoints IS NOT NULL
+      AND l.season = :season
 """)
-    Set<Integer> findSettledGameweekIds();
+    Set<Integer> findSettledGameweekIds(@Param("season") String season);
 
     @Query("""
     SELECT l FROM PlayerGameweekLog l
     WHERE l.outcome.actualTotalPoints IS NOT NULL
       AND l.gameweek.id < :upcomingGwId
+      AND l.season = :season
 """)
-    List<PlayerGameweekLog> findAllSettledLogsUpToGameweek(@Param("upcomingGwId") int upcomingGwId);
+    List<PlayerGameweekLog> findAllSettledLogsUpToGameweek(
+            @Param("upcomingGwId") int upcomingGwId,
+            @Param("season") String season
+    );
 
     @Query("""
     SELECT log FROM PlayerGameweekLog log
     JOIN FETCH log.player p
     WHERE log.gameweek.id = :gameweekId
+      AND log.season = :season
       AND log.projection.projectedXp IS NOT NULL
 """)
-    List<PlayerGameweekLog> findAllByGameweekIdWithPlayer(@Param("gameweekId") int gameweekId);
+    List<PlayerGameweekLog> findAllByGameweekIdWithPlayer(
+            @Param("gameweekId") int gameweekId,
+            @Param("season") String season
+    );
 
     @Query("""
         SELECT DISTINCT l.gameweek.id
         FROM PlayerGameweekLog l
         WHERE l.projection.projectedXp IS NOT NULL
+          AND l.season = :season
     """)
-    Set<Integer> findGameweekIdsWithProjections();
+    Set<Integer> findGameweekIdsWithProjections(@Param("season") String season);
 
     @Query("""
     SELECT log FROM PlayerGameweekLog log

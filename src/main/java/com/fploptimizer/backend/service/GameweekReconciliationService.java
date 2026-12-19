@@ -53,7 +53,7 @@ public class GameweekReconciliationService {
         }
 
         // 2. Fetch IDs of gameweeks that already have settled outcomes
-        Set<Integer> settledGameweekIds = logRepository.findSettledGameweekIds();
+        Set<Integer> settledGameweekIds = logRepository.findSettledGameweekIds(season);
 
         // 3. Identify missing gameweeks in chronological ascending order (e.g., GW1 -> GW2 -> ... -> GW6)
         List<Integer> missingGameweekIds = finishedGameweeks.stream()
