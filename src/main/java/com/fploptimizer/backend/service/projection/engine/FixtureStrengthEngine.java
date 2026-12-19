@@ -42,6 +42,10 @@ public class FixtureStrengthEngine {
     private static final double MAX_BASE_RATING = 1.60;
     private static final int SHRINKAGE_PRIOR_WEIGHT = 10; // Equivalent sample size of prior belief
 
+    // Baseline scaling for official FPL team overall strength ratings (~1000 to ~1380)
+    private static final int LEAGUE_AVG_TEAM_STRENGTH = 1150;
+    private static final double TEAM_STRENGTH_SCALE = 500.0;
+
     private final LineupDegradationEngine lineupDegradationEngine;
     private final MatchStakesEngine matchStakesEngine;
 
@@ -161,9 +165,13 @@ public class FixtureStrengthEngine {
      * @return the normalized base attack multiplier, clamped within [MIN_BASE_RATING, MAX_BASE_RATING]
      */
     private double calculateBaseAttack(Team team, LeagueStandingsSnapshot standings, boolean isHome) {
-        int fdr = resolveTeamStrength(team, isHome);
+        int strength = resolveTeamStrength(team, isHome);
 
-        double priorAtt = 1.0 + (fdr - 3.0) * 0.08;
+        double priorAtt = Math.clamp(
+                1.0 + ((strength - LEAGUE_AVG_TEAM_STRENGTH) / TEAM_STRENGTH_SCALE),
+                MIN_BASE_RATING,
+                MAX_BASE_RATING
+        );
 
         if (standings == null || standings.matchesPlayed() == null || standings.matchesPlayed() == 0) {
             return priorAtt;
@@ -196,10 +204,14 @@ public class FixtureStrengthEngine {
      * @return the normalized base defense multiplier, clamped within [MIN_BASE_RATING, MAX_BASE_RATING]
      */
     private double calculateBaseDefense(Team team, LeagueStandingsSnapshot standings, boolean isHome) {
-        int fdr = resolveTeamStrength(team, isHome);
+        int strength = resolveTeamStrength(team, isHome);
 
-        // Bigger FDR means better team
-        double priorDef = 1.0 - (fdr - 3.0) * 0.08;
+        // Higher overall team strength implies a stronger defense (lower goals conceded multiplier)
+        double priorDef = Math.clamp(
+                1.0 - ((strength - LEAGUE_AVG_TEAM_STRENGTH) / TEAM_STRENGTH_SCALE),
+                MIN_BASE_RATING,
+                MAX_BASE_RATING
+        );
 
         if (standings == null || standings.matchesPlayed() == null || standings.matchesPlayed() == 0) {
             return priorDef;
@@ -222,30 +234,30 @@ public class FixtureStrengthEngine {
     }
 
     /**
-     * Resolves the official FPL team strength rating based on venue (Home/Away).
+     * Resolves the official FPL team overall strength rating based on venue (Home/Away).
      *
-     * Defaults to 3 (average league strength) if the team entity or metric is absent.
+     * Defaults to {@link #LEAGUE_AVG_TEAM_STRENGTH} if the team entity or metric is absent.
      *
      * @param team    the target team entity
      * @param isHome  true if resolving for home venue, false for away
-     * @return the integer strength rating (typically 1 to 5)
+     * @return the integer overall strength rating (typically ~1000 to ~1380)
      */
     private int resolveTeamStrength(Team team, boolean isHome) {
         if (team == null) {
-            return 3;
+            return LEAGUE_AVG_TEAM_STRENGTH;
         }
 
         if (isHome) {
             if (team.getStrengthOverallHome() != null) {
                 return team.getStrengthOverallHome();
             } else {
-                return 3;
+                return LEAGUE_AVG_TEAM_STRENGTH;
             }
         } else {
             if (team.getStrengthOverallAway() != null) {
                 return team.getStrengthOverallAway();
             } else {
-                return 3;
+                return LEAGUE_AVG_TEAM_STRENGTH;
             }
         }
     }

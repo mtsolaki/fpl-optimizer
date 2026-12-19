@@ -13,7 +13,7 @@ import java.util.Comparator;
 import java.util.List;
 /**
  * Computational engine evaluating team degradation factors caused by injuries,
- * suspensions, and player unavailabilities.
+ * suspensions, and player unavailability.
  *
  * Simulates a realistic starting eleven from available squad members, assesses the expected
  * loss in attacking threat (xG + xA) when core creative players are absent, and computes
@@ -97,7 +97,7 @@ public class LineupDegradationEngine {
             }
         }
 
-        Comparator<Player> startsDesc = Comparator.comparing(this::getPlayerStarts);
+        Comparator<Player> startsDesc = Comparator.comparingInt(this::getPlayerStarts).reversed();
 
         gks.sort(startsDesc);
         defs.sort(startsDesc);

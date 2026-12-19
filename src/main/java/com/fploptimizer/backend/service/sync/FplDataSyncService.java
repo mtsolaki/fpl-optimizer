@@ -41,7 +41,6 @@ public class FplDataSyncService {
 
     /**
      * Triggers the full static ingestion cycle.
-     *
      * Ingests and batch-persists teams, players, gameweek schedule states, and fixtures
      * sequentially to respect database relational constraints.
      */

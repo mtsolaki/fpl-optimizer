@@ -64,8 +64,8 @@ public class PlayerMinutesEngine {
         boolean isGoalkeeper = (player.getPosition() == Position.GKP);
         double subAppearanceProbability = isGoalkeeper ? 0.01 : 0.35;
 
-        double starterMinutes = finalStartProbability * DEFAULT_STARTER_MINUTES;
-        double benchMinutes = (1.0 - finalStartProbability) * subAppearanceProbability * DEFAULT_SUB_MINUTES;
+        double starterMinutes = startProbability * DEFAULT_STARTER_MINUTES;
+        double benchMinutes = (1.0 - startProbability) * subAppearanceProbability * DEFAULT_SUB_MINUTES;
 
         double rawProjectedMinutes = starterMinutes + benchMinutes;
         double projectedMinutes = Math.clamp(rawProjectedMinutes * availability, 0.0, 90.0);
@@ -152,10 +152,10 @@ public class PlayerMinutesEngine {
 
         String status = player.getStatus();
 
-        // Status codes: 'a' (available), 'd' (doubtful), 'u' (unavailable/unsettled)
-        if (status.equals("a") || status.equals("d") || status.equals("u")) {
+        // Status codes: 'a' (available), 'd' (doubtful); 'u' (unavailable) returns 0.0
+        if (status.equalsIgnoreCase("a") || status.equalsIgnoreCase("d")) {
             if (player.getMarketInfo() != null && player.getMarketInfo().getChanceOfPlayingThisRound() != null) {
-                return player.getMarketInfo().getChanceOfPlayingThisRound() / 100.0;
+                return Math.clamp(player.getMarketInfo().getChanceOfPlayingThisRound() / 100.0, 0.0, 1.0);
             }
             return 1.0;
         }
@@ -235,8 +235,12 @@ public class PlayerMinutesEngine {
         }
 
         double probability;
-        double ownership = player.getMarketInfo().getSelectedByPercent();
-        double currentPrice = player.getMarketInfo().getCurrentPrice();
+        double ownership = player.getMarketInfo().getSelectedByPercent() != null
+                ? player.getMarketInfo().getSelectedByPercent()
+                : 0.0;
+        double currentPrice = player.getMarketInfo().getCurrentPrice() != null
+                ? player.getMarketInfo().getCurrentPrice()
+                : 0.0;
 
         if (player.getPosition() == Position.GKP) {
             if (currentPrice >= 4.5 && ownership >= 2.0) {
